@@ -13,11 +13,33 @@ import {
   loadBillingState,
   requireBillingMaster,
 } from '@/lib/billing/http'
-import { MAX_EXTRA_SEATS } from '@/lib/billing/plans'
+import { MAX_EXTRA_SEATS, type PlanKey } from '@/lib/billing/plans'
 import { getStripe } from '@/lib/billing/stripe'
 import { createServerSupabaseClient } from '@/lib/supabase-server'
+import { isPlanDowngrade, stripeSubscriptionBlocksCheckout } from '@/lib/billing/guards'
+import {
+  prepareImmediateSubscriptionChange,
+  replacePlanAndSeats,
+  scheduleChangeAtRenewal,
+  scheduleItemsFromSubscription,
+} from '@/lib/billing/schedule'
+import type Stripe from 'stripe'
 
 export const runtime = 'nodejs'
+
+async function findBlockingSubscription(stripe: Stripe, customerId: string): Promise<Stripe.Subscription | null> {
+  const listed = await stripe.subscriptions.list({ customer: customerId, status: 'all', limit: 20 })
+  return listed.data.find((subscription) => stripeSubscriptionBlocksCheckout(subscription.status)) || null
+}
+
+async function expireOpenCheckoutSessions(stripe: Stripe, customerId: string, tenantId: string): Promise<void> {
+  const sessions = await stripe.checkout.sessions.list({ customer: customerId, status: 'open', limit: 20 })
+  for (const session of sessions.data) {
+    const sessionTenant = session.metadata?.tenant_id || session.client_reference_id
+    if (sessionTenant && sessionTenant !== tenantId) continue
+    await stripe.checkout.sessions.expire(session.id)
+  }
+}
 
 export async function POST(request: Request) {
   const auth = await requireBillingMaster()
@@ -82,19 +104,62 @@ export async function POST(request: Request) {
     existingCustomerId: typeof row?.stripe_customer_id === 'string' ? row.stripe_customer_id : null,
   })
 
-  const liveStatuses = new Set(['active', 'past_due'])
-  const hasLiveSub =
-    typeof row?.stripe_subscription_id === 'string' &&
-    row.stripe_subscription_id &&
-    liveStatuses.has(String(state.status))
+  const storedSubscriptionId =
+    typeof row?.stripe_subscription_id === 'string' && row.stripe_subscription_id
+      ? row.stripe_subscription_id
+      : null
+  const blocking = await findBlockingSubscription(stripe, customerId)
+  const subscriptionId = blocking?.id || storedSubscriptionId
 
-  if (hasLiveSub) {
-    const subscription = await stripe.subscriptions.retrieve(String(row!.stripe_subscription_id), {
-      expand: ['items.data.price'],
+  if (subscriptionId && (blocking || stripeSubscriptionBlocksCheckout(String(state.status)))) {
+    let subscription: Stripe.Subscription = await stripe.subscriptions.retrieve(subscriptionId, {
+      expand: ['items.data.price', 'latest_invoice'],
     })
+    if (!stripeSubscriptionBlocksCheckout(subscription.status)) {
+      return NextResponse.json({ error: 'That subscription is no longer active. Refresh and try again.' }, { status: 409 })
+    }
+
     const planPrice = priceIdForPlan(plan)
     const seatPrice = extraSeatPriceId()
     if (!planPrice || !seatPrice) return billingUnavailableResponse()
+
+    const currentPlan = (state.plan_key || null) as PlanKey | null
+    const currentExtra = state.extra_seats || 0
+    const downgrade = isPlanDowngrade(currentPlan, plan) || extra < currentExtra
+
+    if (downgrade) {
+      const currentPlanPrice = currentPlan ? priceIdForPlan(currentPlan) : null
+      const nextItems = replacePlanAndSeats(scheduleItemsFromSubscription(subscription), {
+        planPrice,
+        seatPrice,
+        extraSeats: extra,
+        currentPlanPrice,
+      })
+      const scheduled = await scheduleChangeAtRenewal({
+        stripe,
+        subscription,
+        nextItems,
+        idempotencyKey: `checkout_down_${tenantId}_${plan}_${extra}`.slice(0, 255),
+      })
+      const admin = createAdminClient()
+      await admin
+        .from('tenant_billing')
+        .update({
+          pending_plan_key: plan !== currentPlan ? plan : null,
+          pending_extra_seats: extra !== currentExtra ? extra : null,
+          stripe_subscription_id: subscription.id,
+          stripe_customer_id: customerId,
+        })
+        .eq('tenant_id', tenantId)
+      return NextResponse.json({
+        mode: 'scheduled',
+        plan,
+        extraSeats: extra,
+        effectiveAt: scheduled.effectiveAt || state.current_period_end,
+      })
+    }
+
+    subscription = await prepareImmediateSubscriptionChange({ stripe, subscription })
 
     const items: Array<{ id?: string; price?: string; quantity?: number; deleted?: boolean }> = []
     let planItemId: string | undefined
@@ -122,11 +187,20 @@ export async function POST(request: Request) {
     const admin = createAdminClient()
     await admin
       .from('tenant_billing')
-      .update({ plan_key: plan, extra_seats: extra })
+      .update({
+        plan_key: plan,
+        extra_seats: extra,
+        pending_plan_key: null,
+        pending_extra_seats: null,
+        stripe_subscription_id: subscription.id,
+        stripe_customer_id: customerId,
+      })
       .eq('tenant_id', tenantId)
 
     return NextResponse.json({ mode: 'updated', plan, extraSeats: extra })
   }
+
+  await expireOpenCheckoutSessions(stripe, customerId, tenantId)
 
   const urls = checkoutUrls(appOrigin(request))
   const session = await stripe.checkout.sessions.create({

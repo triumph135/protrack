@@ -688,6 +688,174 @@ begin
   alter table public.cost_categories enable trigger cost_categories_enforce;
 
   update public.tenant_billing set extra_seats = 1 where tenant_id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa5';
+
+  -- Unlimited paid link must be able to fill the last trial seat (10/10)
+  -- and the next accept must still be rejected.
+  update public.billing_settings set enforcement_mode = 'on';
+  insert into public.tenants (id, subdomain, name, email, status, plan)
+  values (
+    'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa9',
+    'link-fill',
+    'Link Fill Co',
+    'link-fill@example.test',
+    'active',
+    'professional'
+  );
+  update public.tenant_billing
+  set status = 'trialing',
+      trial_started_at = now(),
+      trial_ends_at = now() + interval '14 days',
+      plan_key = null,
+      extra_seats = 0
+  where tenant_id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa9';
+
+  insert into auth.users (
+    instance_id, id, aud, role, email, encrypted_password,
+    email_confirmed_at, raw_app_meta_data, raw_user_meta_data,
+    created_at, updated_at, confirmation_token, email_change, email_change_token_new, recovery_token
+  )
+  select
+    '00000000-0000-0000-0000-000000000000',
+    ('11111111-1111-4111-8111-1111111112' || lpad(n::text, 2, '0'))::uuid,
+    'authenticated',
+    'authenticated',
+    'link-fill-' || n || '@example.test',
+    'x',
+    now(),
+    '{"provider":"email","providers":["email"]}',
+    jsonb_build_object('name', 'Link Fill ' || n),
+    now(), now(), '', '', '', ''
+  from generate_series(1, 11) as n
+  on conflict (id) do nothing;
+
+  insert into public.users (id, tenant_id, name, email, role, permissions, is_active)
+  select
+    ('11111111-1111-4111-8111-1111111112' || lpad(n::text, 2, '0'))::uuid,
+    case when n <= 9 then 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa9'::uuid else null end,
+    'Link Fill ' || n,
+    'link-fill-' || n || '@example.test',
+    case when n = 1 then 'master' else 'entry' end,
+    '{}'::jsonb,
+    true
+  from generate_series(1, 11) as n
+  on conflict (id) do update
+    set tenant_id = excluded.tenant_id,
+        role = excluded.role,
+        is_active = true;
+
+  insert into public.user_invitations (
+    id, tenant_id, email, role, permissions, invited_by, invitation_token,
+    invite_type, status, max_uses, use_count, expires_at
+  ) values (
+    'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb9',
+    'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa9',
+    null,
+    'entry',
+    '{}'::jsonb,
+    '11111111-1111-4111-8111-111111111201',
+    'phase3-unlimited-link',
+    'link',
+    'pending',
+    null,
+    0,
+    now() + interval '7 days'
+  );
+
+  perform set_config(
+    'request.jwt.claims',
+    '{"sub":"11111111-1111-4111-8111-111111111210","role":"authenticated","email":"link-fill-10@example.test"}',
+    true
+  );
+  execute 'set local role authenticated';
+  begin
+    perform public.accept_tenant_invitation('phase3-unlimited-link');
+    execute 'reset role';
+    insert into phase3_results values (
+      'unlimited_link_fills_last_trial_seat',
+      case
+        when public.billing_paid_seats_used('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa9') = 10
+         and (select use_count from public.user_invitations where id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb9') = 1
+         and (select status from public.user_invitations where id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb9') = 'pending'
+        then 'PASS' else 'FAIL'
+      end,
+      public.billing_paid_seats_used('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa9')::text
+    );
+  exception when others then
+    get stacked diagnostics v_message = message_text, v_sqlstate = returned_sqlstate;
+    execute 'reset role';
+    insert into phase3_results values (
+      'unlimited_link_fills_last_trial_seat',
+      'FAIL',
+      left(coalesce(v_sqlstate || ' ' || v_message, ''), 180)
+    );
+  end;
+
+  perform set_config(
+    'request.jwt.claims',
+    '{"sub":"11111111-1111-4111-8111-111111111211","role":"authenticated","email":"link-fill-11@example.test"}',
+    true
+  );
+  execute 'set local role authenticated';
+  begin
+    perform public.accept_tenant_invitation('phase3-unlimited-link');
+    execute 'reset role';
+    insert into phase3_results values ('unlimited_link_rejects_seat_11', 'FAIL', 'succeeded');
+  exception when others then
+    get stacked diagnostics v_message = message_text, v_sqlstate = returned_sqlstate;
+    execute 'reset role';
+    insert into phase3_results values (
+      'unlimited_link_rejects_seat_11',
+      case when v_sqlstate = 'PT402' and v_message ilike '%BILLING_SEAT_LIMIT%' then 'PASS' else 'FAIL' end,
+      left(coalesce(v_sqlstate || ' ' || v_message, ''), 180)
+    );
+  end;
+
+  insert into phase3_results
+  select 'storage_policies_require_writable',
+    case when count(*) = 3 then 'PASS' else 'FAIL' end,
+    count(*)::text
+  from pg_policies
+  where schemaname = 'storage'
+    and tablename = 'objects'
+    and policyname in ('attachments_storage_insert', 'attachments_storage_update', 'attachments_storage_delete')
+    and (coalesce(qual, '') || coalesce(with_check, '')) like '%billing_tenant_can_write%';
+
+  insert into storage.objects (bucket_id, name)
+  values (
+    'attachments',
+    'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4/projects/readonly/note.txt'
+  );
+  perform set_config(
+    'request.jwt.claims',
+    '{"sub":"11111111-1111-4111-8111-1111111111d1","role":"authenticated","email":"master-expired@example.test"}',
+    true
+  );
+  execute 'set local role authenticated';
+  begin
+    delete from storage.objects
+    where bucket_id = 'attachments'
+      and name = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4/projects/readonly/note.txt';
+    execute 'reset role';
+    insert into phase3_results values (
+      'readonly_storage_delete_blocked',
+      case when exists (
+        select 1 from storage.objects
+        where name = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4/projects/readonly/note.txt'
+      ) then 'PASS' else 'FAIL' end,
+      null
+    );
+  exception when others then
+    execute 'reset role';
+    insert into phase3_results values (
+      'readonly_storage_delete_blocked',
+      case when exists (
+        select 1 from storage.objects
+        where name = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4/projects/readonly/note.txt'
+      ) then 'PASS' else 'FAIL' end,
+      left(sqlerrm, 120)
+    );
+  end;
+
   update public.billing_settings set enforcement_mode = 'off';
 end $$;
 

@@ -2,6 +2,37 @@
 
 begin;
 
+-- Restore the storage policies from 20261117235751_storage_rls.sql before
+-- dropping billing_tenant_can_write, which those Phase 3 policies call.
+drop policy if exists attachments_storage_insert on storage.objects;
+drop policy if exists attachments_storage_update on storage.objects;
+drop policy if exists attachments_storage_delete on storage.objects;
+
+create policy attachments_storage_insert on storage.objects
+  for insert to authenticated
+  with check (
+    bucket_id = 'attachments'
+    and (storage.foldername(name))[1] = (select public.current_tenant_id())::text
+  );
+
+create policy attachments_storage_update on storage.objects
+  for update to authenticated
+  using (
+    bucket_id = 'attachments'
+    and (storage.foldername(name))[1] = (select public.current_tenant_id())::text
+  )
+  with check (
+    bucket_id = 'attachments'
+    and (storage.foldername(name))[1] = (select public.current_tenant_id())::text
+  );
+
+create policy attachments_storage_delete on storage.objects
+  for delete to authenticated
+  using (
+    bucket_id = 'attachments'
+    and (storage.foldername(name))[1] = (select public.current_tenant_id())::text
+  );
+
 drop trigger if exists user_invitations_billing_enforce_seats on public.user_invitations;
 drop trigger if exists users_billing_enforce_seats on public.users;
 drop trigger if exists tenants_billing_writable on public.tenants;

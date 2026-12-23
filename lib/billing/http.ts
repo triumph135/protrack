@@ -138,17 +138,37 @@ export async function ensureStripeCustomer(params: {
 
   if (params.existingCustomerId) return params.existingCustomerId
 
-  const customer = await stripe.customers.create({
-    name: params.tenantName,
-    email: params.tenantEmail || params.masterEmail || undefined,
-    metadata: { tenant_id: params.tenantId },
-  })
+  const customer = await stripe.customers.create(
+    {
+      name: params.tenantName,
+      email: params.tenantEmail || params.masterEmail || undefined,
+      metadata: { tenant_id: params.tenantId },
+    },
+    { idempotencyKey: `customer_${params.tenantId}`.slice(0, 255) }
+  )
 
   const admin = createAdminClient()
+  const { data: current } = await admin
+    .from('tenant_billing')
+    .select('stripe_customer_id')
+    .eq('tenant_id', params.tenantId)
+    .maybeSingle()
+  if (typeof current?.stripe_customer_id === 'string' && current.stripe_customer_id) {
+    return current.stripe_customer_id
+  }
+
   await admin
     .from('tenant_billing')
     .update({ stripe_customer_id: customer.id })
     .eq('tenant_id', params.tenantId)
+    .is('stripe_customer_id', null)
 
-  return customer.id
+  const { data: stored } = await admin
+    .from('tenant_billing')
+    .select('stripe_customer_id')
+    .eq('tenant_id', params.tenantId)
+    .maybeSingle()
+  return typeof stored?.stripe_customer_id === 'string' && stored.stripe_customer_id
+    ? stored.stripe_customer_id
+    : customer.id
 }

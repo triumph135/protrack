@@ -7,7 +7,8 @@
 --
 -- Assumes
 --   Migrations through 20261121000000 are applied. Safe to run twice.
---   One transaction. No existing table, column, or function is redefined.
+--   One transaction. Existing tables and functions are not redefined.
+--   Storage write policies gain a read-only check and rollback restores them.
 --   New tables start empty except the backfill and the settings row.
 --   Cost and invoice amounts are not updated.
 --
@@ -722,6 +723,23 @@ begin
     return new;
   end if;
 
+  -- Accepting a link increments use_count after the users trigger has already
+  -- enforced the seat limit. An unlimited link still reserves 1 seat, so
+  -- re-checking capacity here would reject the accept that just filled the last seat.
+  if tg_op = 'UPDATE'
+     and old.status = 'pending'
+     and new.status = 'pending'
+     and old.revoked_at is null
+     and new.revoked_at is null
+     and new.role is not distinct from old.role
+     and new.invite_type is not distinct from old.invite_type
+     and new.max_uses is not distinct from old.max_uses
+     and new.expires_at is not distinct from old.expires_at
+     and new.use_count = coalesce(old.use_count, 0) + 1
+  then
+    return new;
+  end if;
+
   v_limit := nullif(v_state ->> 'seat_limit', '')::integer;
   if v_limit is null then
     return new;
@@ -781,7 +799,7 @@ revoke all on function public.billing_paid_seats_reserved(uuid) from public, ano
 revoke all on function public.billing_viewers_count(uuid) from public, anon, authenticated;
 revoke all on function public.billing_seat_limit(uuid) from public, anon, authenticated;
 revoke all on function public.billing_access_state(uuid) from public, anon, authenticated;
-revoke all on function public.billing_tenant_can_write(uuid) from public, anon, authenticated;
+revoke all on function public.billing_tenant_can_write(uuid) from public, anon;
 revoke all on function public.billing_my_state() from public, anon;
 revoke all on function public.tenants_billing_trial_fn() from public, anon, authenticated;
 revoke all on function public.billing_enforce_writable() from public, anon, authenticated;
@@ -800,7 +818,42 @@ grant execute on function public.billing_paid_seats_reserved(uuid) to service_ro
 grant execute on function public.billing_viewers_count(uuid) to service_role;
 grant execute on function public.billing_seat_limit(uuid) to service_role;
 grant execute on function public.billing_access_state(uuid) to service_role;
-grant execute on function public.billing_tenant_can_write(uuid) to service_role;
+grant execute on function public.billing_tenant_can_write(uuid) to authenticated, service_role;
+
+-- Read-only companies can still view attachment files. Writes, replacements,
+-- and deletes are blocked. Rollback restores the Phase 2 storage policies.
+drop policy if exists attachments_storage_insert on storage.objects;
+drop policy if exists attachments_storage_update on storage.objects;
+drop policy if exists attachments_storage_delete on storage.objects;
+
+create policy attachments_storage_insert on storage.objects
+  for insert to authenticated
+  with check (
+    bucket_id = 'attachments'
+    and (storage.foldername(name))[1] = (select public.current_tenant_id())::text
+    and public.billing_tenant_can_write((select public.current_tenant_id()))
+  );
+
+create policy attachments_storage_update on storage.objects
+  for update to authenticated
+  using (
+    bucket_id = 'attachments'
+    and (storage.foldername(name))[1] = (select public.current_tenant_id())::text
+    and public.billing_tenant_can_write((select public.current_tenant_id()))
+  )
+  with check (
+    bucket_id = 'attachments'
+    and (storage.foldername(name))[1] = (select public.current_tenant_id())::text
+    and public.billing_tenant_can_write((select public.current_tenant_id()))
+  );
+
+create policy attachments_storage_delete on storage.objects
+  for delete to authenticated
+  using (
+    bucket_id = 'attachments'
+    and (storage.foldername(name))[1] = (select public.current_tenant_id())::text
+    and public.billing_tenant_can_write((select public.current_tenant_id()))
+  );
 grant execute on function public.billing_my_state() to authenticated, service_role;
 
 commit;

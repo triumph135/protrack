@@ -34,12 +34,17 @@ import {
 } from '../lib/billing/pending-action.ts'
 import {
   duplicateWebhookAck,
+  isPlanDowngrade,
   seatUpdateNeedsAction,
   seatsChanged,
+  stripeSubscriptionBlocksCheckout,
+  subscriptionIdMatches,
   unknownPriceFails,
   unknownTenantIgnored,
+  webhookClaimDecision,
 } from '../lib/billing/guards.ts'
-import { replacePlanAndSeats } from '../lib/billing/schedule.ts'
+import { prepareImmediateSubscriptionChange, replacePlanAndSeats } from '../lib/billing/schedule.ts'
+import { invoiceSubscriptionId, resolveTenantIdFromEvent } from '../lib/billing/webhook.ts'
 import { joinSeatLimitMessage } from '../lib/billing/errors.ts'
 import Stripe from 'stripe'
 
@@ -355,5 +360,81 @@ describe('seat purchase guards', () => {
 
   it('tells invitees to ask a Master when seats are full', () => {
     assert.match(joinSeatLimitMessage('Paid Team Co'), /Ask a Master at Paid Team Co/)
+  })
+})
+
+describe('review fixes for plan changes and webhooks', () => {
+  it('treats a cheaper plan as a downgrade and blocks a second checkout', () => {
+    assert.equal(isPlanDowngrade('shop', 'team'), true)
+    assert.equal(isPlanDowngrade('team', 'shop'), false)
+    assert.equal(isPlanDowngrade('team', 'team'), false)
+    assert.equal(stripeSubscriptionBlocksCheckout('active'), true)
+    assert.equal(stripeSubscriptionBlocksCheckout('past_due'), true)
+    assert.equal(stripeSubscriptionBlocksCheckout('trialing'), true)
+    assert.equal(stripeSubscriptionBlocksCheckout('canceled'), false)
+    assert.equal(stripeSubscriptionBlocksCheckout('incomplete_expired'), false)
+  })
+
+  it('applies deletion and invoice failure only to the current subscription', () => {
+    assert.equal(subscriptionIdMatches('sub_new', 'sub_new'), true)
+    assert.equal(subscriptionIdMatches('sub_old', 'sub_new'), false)
+    assert.equal(subscriptionIdMatches('sub_old', null), false)
+  })
+
+  it('reads the clover invoice subscription id and tenant metadata', () => {
+    const invoice = {
+      parent: {
+        type: 'subscription_details',
+        subscription_details: {
+          subscription: 'sub_clover',
+          metadata: { tenant_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa5' },
+        },
+      },
+    }
+    assert.equal(invoiceSubscriptionId(invoice), 'sub_clover')
+    assert.equal(invoiceSubscriptionId({ parent: { subscription_details: { subscription: { id: 'sub_obj' } } } }), 'sub_obj')
+    assert.equal(invoiceSubscriptionId({ subscription: 'sub_legacy' }), 'sub_legacy')
+    const event = {
+      data: { object: invoice },
+    } as unknown as Stripe.Event
+    assert.equal(resolveTenantIdFromEvent(event), 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa5')
+  })
+
+  it('retries failed webhook rows and acks finished ones', () => {
+    assert.equal(webhookClaimDecision(null), 'insert')
+    assert.equal(webhookClaimDecision('processed'), 'ack')
+    assert.equal(webhookClaimDecision('ignored'), 'ack')
+    assert.equal(webhookClaimDecision('failed'), 'retry')
+    assert.equal(webhookClaimDecision('received'), 'in_flight')
+  })
+
+  it('releases a pending schedule before a plan upgrade or seat increase', async () => {
+    const released: string[] = []
+    const stripe = {
+      subscriptionSchedules: {
+        release: async (id: string) => {
+          released.push(id)
+        },
+      },
+      subscriptions: {
+        retrieve: async (id: string) => ({ id, schedule: null, items: { data: [] } }),
+      },
+    }
+    const upgraded = await prepareImmediateSubscriptionChange({
+      stripe: stripe as never,
+      subscription: { id: 'sub_upgrade', schedule: 'sub_sched_plan' } as never,
+    })
+    const increased = await prepareImmediateSubscriptionChange({
+      stripe: stripe as never,
+      subscription: { id: 'sub_seats', schedule: { id: 'sub_sched_seats' } } as never,
+    })
+    const unchanged = await prepareImmediateSubscriptionChange({
+      stripe: stripe as never,
+      subscription: { id: 'sub_plain', schedule: null } as never,
+    })
+    assert.deepEqual(released, ['sub_sched_plan', 'sub_sched_seats'])
+    assert.equal(upgraded.id, 'sub_upgrade')
+    assert.equal(increased.id, 'sub_seats')
+    assert.equal(unchanged.id, 'sub_plain')
   })
 })

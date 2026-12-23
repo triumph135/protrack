@@ -11,6 +11,7 @@ import { getStripe } from '@/lib/billing/stripe'
 import { planIdempotencyKey } from '@/lib/billing/webhook'
 import { seatUpdateNeedsAction } from '@/lib/billing/guards'
 import {
+  prepareImmediateSubscriptionChange,
   replacePlanAndSeats,
   scheduleChangeAtRenewal,
   scheduleItemsFromSubscription,
@@ -81,26 +82,9 @@ export async function POST(request: Request) {
   const seatPrice = extraSeatPriceId()
   if (!planPrice || !seatPrice) return billingUnavailableResponse()
 
-  const subscription = await stripe.subscriptions.retrieve(String(row.stripe_subscription_id), {
+  let subscription: Stripe.Subscription = await stripe.subscriptions.retrieve(String(row.stripe_subscription_id), {
     expand: ['items.data.price', 'latest_invoice'],
   })
-
-  const items: Stripe.SubscriptionUpdateParams.Item[] = []
-  let planItemId: string | undefined
-  let seatItemId: string | undefined
-  for (const item of subscription.items.data) {
-    const priceId = typeof item.price === 'string' ? item.price : item.price?.id
-    if (priceId === seatPrice) seatItemId = item.id
-    else planItemId = item.id
-  }
-  if (planItemId) items.push({ id: planItemId, price: planPrice })
-  else items.push({ price: planPrice, quantity: 1 })
-  if (extraSeats > 0) {
-    if (seatItemId) items.push({ id: seatItemId, quantity: extraSeats })
-    else items.push({ price: seatPrice, quantity: extraSeats })
-  } else if (seatItemId) {
-    items.push({ id: seatItemId, deleted: true })
-  }
 
   const admin = createAdminClient()
 
@@ -128,6 +112,25 @@ export async function POST(request: Request) {
       extraSeats,
       effectiveAt: scheduled.effectiveAt || state.current_period_end,
     })
+  }
+
+  subscription = await prepareImmediateSubscriptionChange({ stripe, subscription })
+
+  const items: Stripe.SubscriptionUpdateParams.Item[] = []
+  let planItemId: string | undefined
+  let seatItemId: string | undefined
+  for (const item of subscription.items.data) {
+    const priceId = typeof item.price === 'string' ? item.price : item.price?.id
+    if (priceId === seatPrice) seatItemId = item.id
+    else planItemId = item.id
+  }
+  if (planItemId) items.push({ id: planItemId, price: planPrice })
+  else items.push({ price: planPrice, quantity: 1 })
+  if (extraSeats > 0) {
+    if (seatItemId) items.push({ id: seatItemId, quantity: extraSeats })
+    else items.push({ price: seatPrice, quantity: extraSeats })
+  } else if (seatItemId) {
+    items.push({ id: seatItemId, deleted: true })
   }
 
   const updated = await stripe.subscriptions.update(

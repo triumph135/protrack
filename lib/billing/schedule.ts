@@ -109,3 +109,18 @@ export async function releaseSubscriptionSchedule(params: {
   if (!scheduleId) return
   await params.stripe.subscriptionSchedules.release(scheduleId)
 }
+
+/**
+ * Stripe rejects subscriptions.update while a schedule is attached.
+ * Release it, then re-read the subscription before an immediate change.
+ */
+export async function prepareImmediateSubscriptionChange(params: {
+  stripe: Stripe
+  subscription: Stripe.Subscription
+}): Promise<Stripe.Subscription> {
+  if (!subscriptionScheduleId(params.subscription)) return params.subscription
+  await releaseSubscriptionSchedule(params)
+  return params.stripe.subscriptions.retrieve(params.subscription.id, {
+    expand: ['items.data.price', 'latest_invoice'],
+  })
+}

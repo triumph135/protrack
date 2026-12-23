@@ -70,8 +70,21 @@ export async function applySubscriptionToTenant(params: {
   return { sync }
 }
 
-export async function markSubscriptionDeleted(tenantId: string, eventCreated?: number | null): Promise<void> {
+export async function markSubscriptionDeleted(
+  tenantId: string,
+  subscriptionId: string,
+  eventCreated?: number | null
+): Promise<'processed' | 'ignored'> {
   const admin = createAdminClient()
+  const { data } = await admin
+    .from('tenant_billing')
+    .select('stripe_subscription_id')
+    .eq('tenant_id', tenantId)
+    .maybeSingle()
+  if (!subscriptionId || data?.stripe_subscription_id !== subscriptionId) {
+    return 'ignored'
+  }
+
   const patch: Record<string, unknown> = {
     status: 'canceled',
     ended_at: new Date().toISOString(),
@@ -81,5 +94,12 @@ export async function markSubscriptionDeleted(tenantId: string, eventCreated?: n
   if (typeof eventCreated === 'number') {
     patch.last_stripe_event_created = new Date(eventCreated * 1000).toISOString()
   }
-  await admin.from('tenant_billing').update(patch).eq('tenant_id', tenantId)
+  const { data: updated } = await admin
+    .from('tenant_billing')
+    .update(patch)
+    .eq('tenant_id', tenantId)
+    .eq('stripe_subscription_id', subscriptionId)
+    .select('tenant_id')
+    .maybeSingle()
+  return updated ? 'processed' : 'ignored'
 }

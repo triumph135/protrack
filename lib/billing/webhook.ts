@@ -74,7 +74,29 @@ export function resolveTenantIdFromEvent(event: Stripe.Event): string | null {
   if (object.subscription_details?.metadata?.tenant_id) {
     return object.subscription_details.metadata.tenant_id
   }
+  const parent = (event.data.object as { parent?: { subscription_details?: { metadata?: Record<string, string> | null } | null } | null }).parent
+  if (parent?.subscription_details?.metadata?.tenant_id) {
+    return parent.subscription_details.metadata.tenant_id
+  }
   return null
+}
+
+function stripeObjectId(value: unknown): string | null {
+  if (typeof value === 'string' && value) return value
+  if (value && typeof value === 'object' && 'id' in value && typeof (value as { id?: unknown }).id === 'string') {
+    return (value as { id: string }).id
+  }
+  return null
+}
+
+/** Stripe API 2026-02-25.clover puts the subscription on invoice.parent, not invoice.subscription. */
+export function invoiceSubscriptionId(invoice: unknown): string | null {
+  if (!invoice || typeof invoice !== 'object') return null
+  const row = invoice as {
+    subscription?: unknown
+    parent?: { subscription_details?: { subscription?: unknown } | null } | null
+  }
+  return stripeObjectId(row.parent?.subscription_details?.subscription) || stripeObjectId(row.subscription)
 }
 
 export function shouldIgnoreOlderEvent(

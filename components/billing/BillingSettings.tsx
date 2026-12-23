@@ -12,6 +12,19 @@ import { cheapestWayToFit, formatUsdFromCents, monthlyTotalCents } from '@/lib/b
 import { loadPreferredPlan } from '@/lib/billing/pending-action'
 import { newRequestId, postBilling, previewSeats, redirectUrl } from './client'
 
+function pendingChangeNotice(
+  pendingPlan: string | null | undefined,
+  pendingExtra: number | null | undefined,
+  currentPlan: string | null | undefined
+) {
+  const planName = pendingPlan && pendingPlan !== currentPlan ? planByKey(pendingPlan)?.name : null
+  if (planName && pendingExtra != null) {
+    return `Pending change to ${planName} with ${pendingExtra} extra seats on renewal.`
+  }
+  if (planName) return `Pending change to ${planName} on renewal.`
+  return `Pending reduction to ${pendingExtra ?? 0} extra seats on renewal.`
+}
+
 function statusLabel(state: {
   status: string | null
   access: string
@@ -120,7 +133,15 @@ export default function BillingSettings({
     setBusy(true)
     try {
       const extra = neededExtraSeats(planKey, committed)
-      const result = await postBilling('/api/billing/checkout', { plan: planKey, extraSeats: extra })
+      const switchingActivePlan = state.status === 'active' && Boolean(state.plan_key)
+      const result = switchingActivePlan
+        ? await postBilling('/api/billing/plan', {
+            plan: planKey,
+            extraSeats: extra,
+            expectedCurrentPlan: state.plan_key,
+            requestId: newRequestId(),
+          })
+        : await postBilling('/api/billing/checkout', { plan: planKey, extraSeats: extra })
       const url = redirectUrl(result.body)
       if (url) {
         window.location.href = url
@@ -130,7 +151,14 @@ export default function BillingSettings({
         toast.error(String(result.body.error || "Billing isn't set up yet"))
         return
       }
-      toast.success('Plan updated')
+      if (result.body.status === 'scheduled' || result.body.mode === 'scheduled') {
+        const when = typeof result.body.effectiveAt === 'string'
+          ? new Date(result.body.effectiveAt).toLocaleDateString()
+          : 'renewal'
+        toast.success(`Plan change scheduled for ${when}`)
+      } else {
+        toast.success('Plan updated')
+      }
       await refresh()
     } finally {
       setBusy(false)
@@ -193,7 +221,7 @@ export default function BillingSettings({
         toast.error(String(result.body.error || 'Could not undo the seat change'))
         return
       }
-      toast.success('Seat reduction undone')
+      toast.success('Pending billing change undone')
       await refresh()
     } finally {
       setBusy(false)
@@ -264,10 +292,10 @@ export default function BillingSettings({
         {state.extra_seats > 0 ? (
           <p className="mt-1 text-sm text-muted-foreground">Extra seats purchased: {state.extra_seats}</p>
         ) : null}
-        {state.pending_extra_seats != null ? (
+        {state.pending_extra_seats != null || state.pending_plan_key ? (
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <p className="text-sm text-warning">
-              Pending reduction to {state.pending_extra_seats} extra seats on renewal.
+              {pendingChangeNotice(state.pending_plan_key, state.pending_extra_seats, state.plan_key)}
             </p>
             <Button
               type="button"

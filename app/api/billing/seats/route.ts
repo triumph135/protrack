@@ -11,6 +11,7 @@ import { getStripe } from '@/lib/billing/stripe'
 import { seatsIdempotencyKey } from '@/lib/billing/webhook'
 import { seatUpdateNeedsAction, seatsChanged } from '@/lib/billing/guards'
 import {
+  prepareImmediateSubscriptionChange,
   replacePlanAndSeats,
   releaseSubscriptionSchedule,
   scheduleChangeAtRenewal,
@@ -90,21 +91,16 @@ export async function POST(request: Request) {
   const seatPrice = extraSeatPriceId()
   if (!seatPrice) return billingUnavailableResponse()
 
-  const subscription = await stripe.subscriptions.retrieve(String(row.stripe_subscription_id), {
+  let subscription: Stripe.Subscription = await stripe.subscriptions.retrieve(String(row.stripe_subscription_id), {
     expand: ['items.data.price', 'latest_invoice'],
   })
 
-  let seatItem: Stripe.SubscriptionItem | undefined
-  for (const item of subscription.items.data) {
-    const priceId = typeof item.price === 'string' ? item.price : item.price?.id
-    if (priceId === seatPrice) seatItem = item
-  }
-
   const currentExtra = state.extra_seats || 0
   const pendingExtra = typeof row?.pending_extra_seats === 'number' ? row.pending_extra_seats : null
+  const pendingPlan = typeof row?.pending_plan_key === 'string' ? row.pending_plan_key : null
 
-  // Undo a pending reduction: keep the seats already paid for this period.
-  if (pendingExtra != null && extraSeats === currentExtra) {
+  // Undo a pending reduction: keep the plan and seats already paid for this period.
+  if ((pendingExtra != null || pendingPlan) && extraSeats === currentExtra) {
     await releaseSubscriptionSchedule({ stripe, subscription })
     await admin
       .from('tenant_billing')
@@ -139,6 +135,14 @@ export async function POST(request: Request) {
       extraSeats,
       effectiveAt: scheduled.effectiveAt || state.current_period_end,
     })
+  }
+
+  subscription = await prepareImmediateSubscriptionChange({ stripe, subscription })
+
+  let seatItem: Stripe.SubscriptionItem | undefined
+  for (const item of subscription.items.data) {
+    const priceId = typeof item.price === 'string' ? item.price : item.price?.id
+    if (priceId === seatPrice) seatItem = item
   }
 
   const items: Stripe.SubscriptionUpdateParams.Item[] = []
@@ -181,7 +185,7 @@ export async function POST(request: Request) {
 
   await admin
     .from('tenant_billing')
-    .update({ extra_seats: appliedExtra, pending_extra_seats: null })
+    .update({ extra_seats: appliedExtra, pending_extra_seats: null, pending_plan_key: null })
     .eq('tenant_id', tenantId)
 
   return NextResponse.json({ status: 'applied', extraSeats: appliedExtra })

@@ -6,10 +6,17 @@ import { billingUnavailableResponse } from '@/lib/billing/http'
 import { getStripe } from '@/lib/billing/stripe'
 import { applySubscriptionToTenant, markSubscriptionDeleted } from '@/lib/billing/sync'
 import {
+  invoiceSubscriptionId,
   resolveTenantIdFromEvent,
   shouldIgnoreOlderEvent,
 } from '@/lib/billing/webhook'
-import { duplicateWebhookAck, unknownPriceFails, unknownTenantIgnored } from '@/lib/billing/guards'
+import {
+  duplicateWebhookAck,
+  subscriptionIdMatches,
+  unknownPriceFails,
+  unknownTenantIgnored,
+  webhookClaimDecision,
+} from '@/lib/billing/guards'
 
 export const runtime = 'nodejs'
 
@@ -35,24 +42,12 @@ export async function POST(request: Request) {
   }
 
   const admin = createAdminClient()
-  const { data: existing } = await admin
-    .from('billing_events')
-    .select('id, status')
-    .eq('id', event.id)
-    .maybeSingle()
-
-  if (duplicateWebhookAck(existing?.status)) {
+  const claim = await claimBillingEvent(admin, event)
+  if (claim === 'ack') {
     return NextResponse.json({ received: true })
   }
-
-  if (!existing) {
-    await admin.from('billing_events').upsert({
-      id: event.id,
-      type: event.type,
-      stripe_created: new Date(event.created * 1000).toISOString(),
-      status: 'received',
-      payload: { id: event.id, type: event.type, created: event.created },
-    }, { onConflict: 'id', ignoreDuplicates: true })
+  if (claim === 'in_flight') {
+    return NextResponse.json({ error: 'Event is already being processed' }, { status: 409 })
   }
 
   try {
@@ -81,6 +76,57 @@ export async function POST(request: Request) {
   }
 }
 
+async function claimBillingEvent(
+  admin: ReturnType<typeof createAdminClient>,
+  event: Stripe.Event
+): Promise<'claimed' | 'ack' | 'in_flight'> {
+  const row = {
+    id: event.id,
+    type: event.type,
+    stripe_created: new Date(event.created * 1000).toISOString(),
+    status: 'received',
+    payload: { id: event.id, type: event.type, created: event.created },
+  }
+  const inserted = await admin.from('billing_events').insert(row).select('id').maybeSingle()
+  if (!inserted.error) return 'claimed'
+
+  const duplicate = inserted.error.code === '23505' || /duplicate|unique/i.test(inserted.error.message)
+  if (!duplicate) throw new Error(inserted.error.message)
+
+  const { data: existing } = await admin
+    .from('billing_events')
+    .select('status, received_at')
+    .eq('id', event.id)
+    .maybeSingle()
+
+  const decision = webhookClaimDecision(existing?.status)
+  if (decision === 'ack' || duplicateWebhookAck(existing?.status)) return 'ack'
+
+  if (decision === 'retry') {
+    const { data: retried } = await admin
+      .from('billing_events')
+      .update({ status: 'received', error: null, processed_at: null })
+      .eq('id', event.id)
+      .eq('status', 'failed')
+      .select('id')
+      .maybeSingle()
+    return retried ? 'claimed' : 'in_flight'
+  }
+
+  const receivedAt = existing?.received_at ? Date.parse(existing.received_at) : NaN
+  const stale = Number.isNaN(receivedAt) || Date.now() - receivedAt > 2 * 60 * 1000
+  if (!stale) return 'in_flight'
+
+  const { data: reclaimed } = await admin
+    .from('billing_events')
+    .update({ status: 'received', error: null, processed_at: null, received_at: new Date().toISOString() })
+    .eq('id', event.id)
+    .eq('status', 'received')
+    .select('id')
+    .maybeSingle()
+  return reclaimed ? 'claimed' : 'in_flight'
+}
+
 async function processEvent(
   stripe: Stripe,
   admin: ReturnType<typeof createAdminClient>,
@@ -107,7 +153,7 @@ async function processEvent(
 
   const { data: billing } = await admin
     .from('tenant_billing')
-    .select('last_stripe_event_created, status')
+    .select('last_stripe_event_created, status, stripe_subscription_id')
     .eq('tenant_id', tenantId)
     .maybeSingle()
 
@@ -153,28 +199,33 @@ async function processEvent(
       return { status: 'processed', tenantId }
     }
     case 'customer.subscription.deleted': {
-      await markSubscriptionDeleted(tenantId, event.created)
-      return { status: 'processed', tenantId }
+      const subEvent = event.data.object as Stripe.Subscription
+      const outcome = await markSubscriptionDeleted(tenantId, subEvent.id, event.created)
+      return { status: outcome, tenantId }
     }
     case 'invoice.paid': {
       const invoice = event.data.object as Stripe.Invoice
-      const subscriptionId =
-        typeof (invoice as Stripe.Invoice & { subscription?: string | { id?: string } }).subscription === 'string'
-          ? (invoice as Stripe.Invoice & { subscription?: string }).subscription
-          : (invoice as Stripe.Invoice & { subscription?: { id?: string } }).subscription?.id
-      if (subscriptionId) {
-        const subscription = await stripe.subscriptions.retrieve(subscriptionId)
-        if (subscription.status === 'active') {
-          await admin.from('tenant_billing').update({ past_due_since: null, status: 'active' }).eq('tenant_id', tenantId)
-        }
+      const subscriptionId = invoiceSubscriptionId(invoice)
+      if (!subscriptionIdMatches(subscriptionId, billing?.stripe_subscription_id)) {
+        return { status: 'ignored', tenantId }
+      }
+      const subscription = await stripe.subscriptions.retrieve(subscriptionId!)
+      if (subscription.status === 'active') {
+        await admin.from('tenant_billing').update({ past_due_since: null, status: 'active' }).eq('tenant_id', tenantId)
       }
       return { status: 'processed', tenantId }
     }
     case 'invoice.payment_failed': {
+      const invoice = event.data.object as Stripe.Invoice
+      const subscriptionId = invoiceSubscriptionId(invoice)
+      if (!subscriptionIdMatches(subscriptionId, billing?.stripe_subscription_id)) {
+        return { status: 'ignored', tenantId }
+      }
       await admin
         .from('tenant_billing')
         .update({ past_due_since: new Date().toISOString() })
         .eq('tenant_id', tenantId)
+        .eq('stripe_subscription_id', subscriptionId!)
         .is('past_due_since', null)
       return { status: 'processed', tenantId }
     }
