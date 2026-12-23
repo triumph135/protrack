@@ -4,6 +4,7 @@ import { createAdminClient } from '@/lib/supabase-admin'
 import { createServerSupabaseClient } from '@/lib/supabase-server'
 import { sendInvitationEmail } from '@/lib/send-invitation'
 import { isMissingRpc, isValidInvitationToken } from '@/lib/security'
+import { billingErrorResponse } from '@/lib/billing/http'
 
 async function sendForToken(request: NextRequest, invitationToken: unknown) {
   if (!isValidInvitationToken(typeof invitationToken === 'string' ? invitationToken : null)) {
@@ -43,6 +44,8 @@ async function sendForToken(request: NextRequest, invitationToken: unknown) {
     if (isMissingRpc(registered.error)) {
       return NextResponse.json({ error: 'Invite sending is unavailable until the database update is applied.' }, { status: 503 })
     }
+    const billing = billingErrorResponse(registered.error)
+    if (billing) return billing
     const limited = /limit/i.test(registered.error.message)
     return NextResponse.json({ error: registered.error.message }, { status: limited ? 429 : 400 })
   }

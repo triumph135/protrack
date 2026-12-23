@@ -1,8 +1,10 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useSearchParams } from 'next/navigation'
 import { toast } from 'sonner'
 import { useAuth } from '@/contexts/AuthContext'
+import { useBilling } from '@/contexts/BillingContext'
 import { useTenant } from '@/contexts/TenantContext'
 import { useProjects } from '@/contexts/ProjectContext'
 import { useCategories } from '@/contexts/CategoryContext'
@@ -16,6 +18,9 @@ import { Field, Input } from '@/components/ui/input'
 import { Sheet } from '@/components/ui/sheet'
 import { Badge, EmptyState, PageHeader } from '@/components/ui/feedback'
 import { confirmAction } from '@/components/ui/confirm-dialog'
+import SeatUpgradeModal from '@/components/billing/SeatUpgradeModal'
+import { parseBillingError, friendlyBillingToast } from '@/lib/billing/errors'
+import { clearPendingSeatAction, loadPendingSeatAction } from '@/lib/billing/pending-action'
 import type { User } from '@/types/app.types'
 
 interface InviteRow {
@@ -42,6 +47,8 @@ export default function TeamPage() {
   const { tenant } = useTenant()
   const { projects } = useProjects()
   const { categories, tree, schemaPending } = useCategories()
+  const billing = useBilling()
+  const searchParams = useSearchParams()
   const [members, setMembers] = useState<User[]>([])
   const [invites, setInvites] = useState<InviteRow[]>([])
   const [assignments, setAssignments] = useState<Record<string, string[]>>({})
@@ -55,8 +62,15 @@ export default function TeamPage() {
   const [projectIds, setProjectIds] = useState<string[]>([])
   const [link, setLink] = useState('')
   const [maxUses, setMaxUses] = useState('')
+  const [seatModal, setSeatModal] = useState(false)
+  const [pendingKind, setPendingKind] = useState<'email_invite' | 'link_invite' | 'role_change' | 'reactivate'>('email_invite')
   const supabase = createClient()
   const canManage = userCan(user, 'users', 'write')
+  const isMaster = user?.role === 'master'
+  const paidUsed = billing.state.paid_seats_used
+  const paidReserved = billing.state.paid_seats_reserved
+  const seatLimit = billing.state.seat_limit
+  const seatsFull = seatLimit != null && paidUsed + paidReserved >= seatLimit
 
   const load = useCallback(async () => {
     if (!tenant?.id) return
@@ -78,6 +92,30 @@ export default function TeamPage() {
     void load()
   }, [load])
 
+  useEffect(() => {
+    if (searchParams.get('seatAdded') !== '1') return
+    const draft = loadPendingSeatAction()
+    void billing.refresh()
+    if (!draft) {
+      toast.success('A paid seat is ready.')
+      return
+    }
+    if (draft.kind === 'email_invite' || draft.kind === 'link_invite') {
+      const payload = draft.payload as { emails?: string; role?: 'master' | 'entry' | 'view'; maxUses?: string }
+      if (payload.emails) setEmails(payload.emails)
+      if (payload.role) applyRole(payload.role)
+      if (payload.maxUses) setMaxUses(payload.maxUses)
+      if (draft.kind === 'link_invite') setLinkOpen(true)
+      else setInviteOpen(true)
+      toast.success('A paid seat is ready. Finish the invite you started.')
+    } else {
+      toast.success('A paid seat is ready. Finish the team change you started.')
+    }
+    clearPendingSeatAction()
+    // applyRole is recreated each render; the query flag is the trigger.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams])
+
   const fullUsers = members.filter((member) => member.role !== 'view' && member.is_active !== false).length
   const viewers = members.filter((member) => member.role === 'view' && member.is_active !== false).length
   const rows = useMemo(() => flattenCategoryTree(tree).filter((category) => !category.is_hidden), [tree])
@@ -87,7 +125,24 @@ export default function TeamPage() {
     setPermissions(permissionsForRole(next, categories))
   }
 
+  const handleBillingFailure = (error: { code?: string; message?: string; details?: string; error?: string; seat?: unknown }) => {
+    const parsed = parseBillingError({
+      code: error.code,
+      message: error.message || error.error,
+      details: error.details || (error.seat ? JSON.stringify(error.seat) : undefined),
+    })
+    if (!parsed) return false
+    if (parsed.code === 'BILLING_SEAT_LIMIT') {
+      setSeatModal(true)
+      return true
+    }
+    const toastCopy = friendlyBillingToast(parsed, { isMaster })
+    toast.error(toastCopy.message)
+    return true
+  }
+
   const send = async (type: 'email' | 'link') => {
+    setPendingKind(type === 'link' ? 'link_invite' : 'email_invite')
     const response = await fetch('/api/invitations', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -103,7 +158,7 @@ export default function TeamPage() {
     })
     const body = await response.json()
     if (!response.ok) {
-      toast.error(body.error || 'Could not create the invite')
+      if (!handleBillingFailure(body)) toast.error(body.error || 'Could not create the invite')
       return
     }
     if (type === 'link') {
@@ -132,7 +187,8 @@ export default function TeamPage() {
       is_active: editing.is_active,
     }).eq('id', editing.id)
     if (error) {
-      toast.error(error.message)
+      setPendingKind(editing.is_active === false ? 'reactivate' : 'role_change')
+      if (!handleBillingFailure(error)) toast.error(error.message)
       return
     }
     await supabase.from('project_assignments').delete().eq('user_id', editing.id).eq('tenant_id', tenant.id)
@@ -169,7 +225,7 @@ export default function TeamPage() {
     <div className="space-y-4">
       <PageHeader
         title="Team"
-        description={`${fullUsers} full users · ${viewers} viewers`}
+        description={`${fullUsers} full users · ${viewers} viewers${seatLimit != null ? ` · Paid seats ${paidUsed} of ${seatLimit}` : ` · Paid seats ${paidUsed}`}${seatsFull ? ' · Seats full' : ''}`}
         action={
           <>
             <Button variant="outline" type="button" onClick={() => { applyRole('entry'); setLinkOpen(true); setLink('') }} disabled={schemaPending}>Invite link</Button>
@@ -178,6 +234,8 @@ export default function TeamPage() {
         }
       />
       {schemaPending ? <p className="text-sm text-warning">Invites stay off until the database update is applied.</p> : null}
+      {seatsFull ? <p className="text-sm font-medium text-warning">Seats full</p> : null}
+      {paidReserved > 0 ? <p className="text-sm text-muted-foreground">A pending invite reserves a paid seat until it is accepted, revoked, or expires.</p> : null}
       {loading ? <div className="h-24 animate-pulse rounded-lg bg-muted" /> : (
         <div className="overflow-hidden rounded-lg border border-border bg-card">
           <table className="responsive-cards w-full text-sm">
@@ -248,6 +306,41 @@ export default function TeamPage() {
           </div>
         ) : null}
       </section>
+
+      <SeatUpgradeModal
+        open={seatModal}
+        onOpenChange={setSeatModal}
+        isMaster={isMaster}
+        companyName={tenant?.name || 'your company'}
+        status={billing.state.status}
+        trialCap={billing.state.status === 'trialing' && seatsFull}
+        currentPlan={billing.state.plan_key}
+        currentExtra={billing.state.extra_seats}
+        seat={
+          seatLimit == null
+            ? null
+            : {
+                limit: seatLimit,
+                used: paidUsed,
+                reserved: paidReserved,
+                needed: 1,
+              }
+        }
+        actionKind={pendingKind}
+        pending={{
+          kind: pendingKind,
+          payload: { emails, role, permissions, projectIds, maxUses },
+          returnTo: '/team?seatAdded=1',
+        }}
+        onApplied={async () => {
+          await billing.refresh()
+          await load()
+        }}
+        onInviteViewer={() => {
+          applyRole('view')
+          setInviteOpen(true)
+        }}
+      />
 
       <Sheet open={inviteOpen} onOpenChange={setInviteOpen} title="Invite people" description="They get a link to set a password and join this company.">
         <InviteFields

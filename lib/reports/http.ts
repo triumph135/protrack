@@ -104,10 +104,37 @@ export async function postRun(request: Request) {
   }
 }
 
+async function billingAccessFor(admin: Admin, tenantId: string): Promise<'full' | 'grace' | 'read_only' | null> {
+  try {
+    const { data, error } = await admin.rpc('billing_access_state', { p_tenant: tenantId })
+    if (error) return null
+    const access = (data as { access?: string } | null)?.access
+    if (access === 'full' || access === 'grace' || access === 'read_only') return access
+    return null
+  } catch {
+    return null
+  }
+}
+
+function readOnlyExportResponse() {
+  return NextResponse.json(
+    { error: 'Exports are paused until you choose a plan.', code: 'BILLING_READ_ONLY' },
+    { status: 402 }
+  )
+}
+
+async function assertBillingWritable(admin: Admin, tenantId: string): Promise<NextResponse | null> {
+  const access = await billingAccessFor(admin, tenantId)
+  if (access === 'read_only') return readOnlyExportResponse()
+  return null
+}
+
 export async function postExport(request: Request) {
   const gate = await context()
   if (gate.response) return gate.response
   try {
+    const access = await billingAccessFor(gate.admin, gate.scope.tenant_id!)
+    if (access === 'read_only') return readOnlyExportResponse()
     const body = readJson(await request.json())
     const format = body.format
     if (format !== 'pdf' && format !== 'csv' && format !== 'xlsx') throw new Error('Format must be pdf, csv, or xlsx.')
@@ -146,9 +173,11 @@ export async function getContext(request: Request) {
   ])
   const earliest = [earliestCost?.[0]?.date, earliestInvoice?.[0]?.date_billed].filter(Boolean).sort()[0] || null
   const url = new URL(request.url)
+  const billingAccess = await billingAccessFor(admin, scope.tenant_id!)
   return NextResponse.json({
     schemaPending: false,
     companyName: tenant?.name || '',
+    billing: { access: billingAccess || 'full' },
     scope: {
       userId: scope.user_id,
       role: scope.role,
@@ -187,6 +216,8 @@ export async function getDefinitions() {
 export async function postDefinition(request: Request) {
   const gate = await context()
   if (gate.response) return gate.response
+  const locked = await assertBillingWritable(gate.admin, gate.scope.tenant_id!)
+  if (locked) return locked
   try {
     const body = readJson(await request.json())
     const name = typeof body.name === 'string' ? body.name.trim() : ''
@@ -215,6 +246,8 @@ export async function postDefinition(request: Request) {
 export async function patchDefinition(id: string, request: Request) {
   const gate = await context()
   if (gate.response) return gate.response
+  const locked = await assertBillingWritable(gate.admin, gate.scope.tenant_id!)
+  if (locked) return locked
   const existing = await ownedDefinition(gate.admin, gate.scope, id)
   if (existing instanceof NextResponse) return existing
   try {
@@ -242,6 +275,8 @@ export async function patchDefinition(id: string, request: Request) {
 export async function deleteDefinition(id: string) {
   const gate = await context()
   if (gate.response) return gate.response
+  const locked = await assertBillingWritable(gate.admin, gate.scope.tenant_id!)
+  if (locked) return locked
   const existing = await ownedDefinition(gate.admin, gate.scope, id)
   if (existing instanceof NextResponse) return existing
   const { error } = await gate.admin.from('report_definitions').delete().eq('id', id)
@@ -338,6 +373,8 @@ export async function getSchedules() {
 export async function postSchedule(request: Request) {
   const gate = await context()
   if (gate.response) return gate.response
+  const locked = await assertBillingWritable(gate.admin, gate.scope.tenant_id!)
+  if (locked) return locked
   try {
     const parsed = assertSchedule(readJson(await request.json()), gate.scope)
     await assertRecipients(gate.admin, gate.scope, parsed.recipientIds)
@@ -389,6 +426,8 @@ async function editableSchedule(admin: Admin, scope: AccessScope, id: string) {
 export async function patchSchedule(id: string, request: Request) {
   const gate = await context()
   if (gate.response) return gate.response
+  const locked = await assertBillingWritable(gate.admin, gate.scope.tenant_id!)
+  if (locked) return locked
   const existing = await editableSchedule(gate.admin, gate.scope, id)
   if (existing instanceof NextResponse) return existing
   try {
@@ -442,6 +481,8 @@ export async function patchSchedule(id: string, request: Request) {
 export async function deleteSchedule(id: string) {
   const gate = await context()
   if (gate.response) return gate.response
+  const locked = await assertBillingWritable(gate.admin, gate.scope.tenant_id!)
+  if (locked) return locked
   const existing = await editableSchedule(gate.admin, gate.scope, id)
   if (existing instanceof NextResponse) return existing
   const { error } = await gate.admin.from('report_schedules').delete().eq('id', id)
@@ -452,6 +493,8 @@ export async function deleteSchedule(id: string) {
 export async function postSendNow(id: string) {
   const gate = await context()
   if (gate.response) return gate.response
+  const locked = await assertBillingWritable(gate.admin, gate.scope.tenant_id!)
+  if (locked) return locked
   const existing = await editableSchedule(gate.admin, gate.scope, id)
   if (existing instanceof NextResponse) return existing
   const since = new Date(Date.now() - 60 * 60 * 1000).toISOString()

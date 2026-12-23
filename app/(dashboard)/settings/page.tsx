@@ -1,6 +1,7 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { useSearchParams } from 'next/navigation'
 import { toast } from 'sonner'
 import { DndContext, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core'
 import { SortableContext, arrayMove, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable'
@@ -18,14 +19,22 @@ import { Button } from '@/components/ui/button'
 import { Field, Input } from '@/components/ui/input'
 import { EmptyState, PageHeader } from '@/components/ui/feedback'
 import { confirmAction } from '@/components/ui/confirm-dialog'
+import BillingSettings from '@/components/billing/BillingSettings'
 
-type Tab = 'company' | 'categories' | 'labor' | 'access'
+type Tab = 'company' | 'categories' | 'labor' | 'access' | 'billing'
 
 export default function SettingsPage() {
   const { user } = useAuth()
   const { tenant, refreshTenant } = useTenant()
   const { categories, laborFields, schemaPending, reload } = useCategories()
-  const [tab, setTab] = useState<Tab>('company')
+  const searchParams = useSearchParams()
+  const requested = searchParams.get('tab')
+  const [tab, setTab] = useState<Tab>(requested === 'billing' ? 'billing' : 'company')
+  useEffect(() => {
+    if (requested === 'billing' || requested === 'company' || requested === 'categories' || requested === 'labor' || requested === 'access') {
+      setTab(requested)
+    }
+  }, [requested])
   if (user?.role !== 'master') {
     return <EmptyState title="Masters only" body="Company settings are limited to masters." />
   }
@@ -39,17 +48,19 @@ export default function SettingsPage() {
           ['categories', 'Cost categories'],
           ['labor', 'Labor'],
           ['access', 'Project access'],
+          ['billing', 'Billing'],
         ] as Array<[Tab, string]>).map(([id, label]) => (
           <Button key={id} type="button" variant={tab === id ? 'primary' : 'outline'} onClick={() => setTab(id)}>{label}</Button>
         ))}
       </div>
-      {schemaPending && tab !== 'company' ? (
+      {schemaPending && tab !== 'company' && tab !== 'billing' ? (
         <EmptyState title="Database update pending" body="These settings turn on after the Phase 2 database update. Nothing here creates tables on its own." />
       ) : null}
       {tab === 'company' && tenant ? <CompanyForm tenant={tenant} refresh={refreshTenant} /> : null}
       {tab === 'categories' && !schemaPending ? <Categories categories={categories} reload={reload} tenantId={tenant?.id || ''} /> : null}
       {tab === 'labor' && !schemaPending && tenant ? <Labor fields={laborFields} tenantId={tenant.id} settings={readCompanySettings(tenant.settings)} reload={async () => { await reload(); await refreshTenant() }} /> : null}
       {tab === 'access' && !schemaPending && tenant ? <Access tenantId={tenant.id} settings={readCompanySettings(tenant.settings)} refresh={refreshTenant} /> : null}
+      {tab === 'billing' ? <BillingSettings /> : null}
     </div>
   )
 }

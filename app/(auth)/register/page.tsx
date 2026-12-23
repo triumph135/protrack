@@ -1,13 +1,15 @@
 'use client'
 
-import { useState } from 'react'
+import { Suspense, useEffect, useState } from 'react'
 import Link from 'next/link'
-import { useRouter } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { Mail, Lock, Eye, EyeOff, User, Loader2 } from 'lucide-react'
 import { useAuth } from '@/contexts/AuthContext'
 import { MIN_PASSWORD_LENGTH } from '@/lib/security'
+import { isPlanKey } from '@/lib/billing/plans'
+import { savePreferredPlan } from '@/lib/billing/pending-action'
 
-export default function RegisterPage() {
+function RegisterContent() {
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -18,7 +20,13 @@ export default function RegisterPage() {
   const [loading, setLoading] = useState(false)
   
   const router = useRouter()
+  const searchParams = useSearchParams()
   const { signUp } = useAuth()
+
+  useEffect(() => {
+    const plan = searchParams.get('plan')
+    if (isPlanKey(plan)) savePreferredPlan(plan)
+  }, [searchParams])
 
   const validateForm = () => {
     if (!name.trim()) {
@@ -222,5 +230,13 @@ export default function RegisterPage() {
         </div>
       </div>
     </>
+  )
+}
+
+export default function RegisterPage() {
+  return (
+    <Suspense fallback={<p className="text-center text-sm text-muted-foreground">Loading…</p>}>
+      <RegisterContent />
+    </Suspense>
   )
 }
