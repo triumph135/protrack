@@ -93,6 +93,32 @@ export function billingHttpStatus(code: BillingErrorCode): 402 {
   return 402
 }
 
+export function joinSeatLimitMessage(companyName: string | null | undefined): string {
+  const company = (companyName || 'this company').trim() || 'this company'
+  return `This company has no open paid seats right now. Ask a Master at ${company} to add a seat, then use this link again.`
+}
+
+export function billingAwareMessage(error: unknown, fallback: string): string {
+  if (!error) return fallback
+  if (typeof error === 'string') {
+    const parsed = parseBillingError({ message: error })
+    return parsed?.message || error || fallback
+  }
+  if (typeof error === 'object') {
+    const record = error as { code?: string; message?: string; details?: string; hint?: string; error?: string }
+    const parsed = parseBillingError({
+      code: record.code,
+      message: record.message || record.error,
+      details: record.details,
+      hint: record.hint,
+    })
+    if (parsed) return parsed.message
+    if (record.message) return record.message
+    if (record.error) return record.error
+  }
+  return fallback
+}
+
 export function friendlyBillingToast(
   parsed: ParsedBillingError,
   options?: { isMaster?: boolean }

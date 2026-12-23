@@ -1,13 +1,11 @@
 import Stripe from 'stripe'
-import { billingConfigured } from './config'
 
 const STRIPE_API_VERSION = '2026-02-25.clover' as const
 
 let stripeClient: Stripe | null | undefined
 
-/** Lazy Stripe client. Returns null when billing is not configured. */
+/** Lazy Stripe client. Returns null when STRIPE_SECRET_KEY is unset. */
 export function getStripe(): Stripe | null {
-  if (!billingConfigured()) return null
   if (stripeClient !== undefined) return stripeClient
 
   const key = process.env.STRIPE_SECRET_KEY?.trim()

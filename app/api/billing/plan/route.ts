@@ -9,6 +9,12 @@ import {
 import { neededExtraSeats, PLANS, type PlanKey } from '@/lib/billing/plans'
 import { getStripe } from '@/lib/billing/stripe'
 import { planIdempotencyKey } from '@/lib/billing/webhook'
+import { seatUpdateNeedsAction } from '@/lib/billing/guards'
+import {
+  replacePlanAndSeats,
+  scheduleChangeAtRenewal,
+  scheduleItemsFromSubscription,
+} from '@/lib/billing/schedule'
 import type Stripe from 'stripe'
 
 export const runtime = 'nodejs'
@@ -99,20 +105,28 @@ export async function POST(request: Request) {
   const admin = createAdminClient()
 
   if (isDowngrade) {
+    const currentPlanPrice = state.plan_key ? priceIdForPlan(state.plan_key as PlanKey) : null
+    const nextItems = replacePlanAndSeats(scheduleItemsFromSubscription(subscription), {
+      planPrice,
+      seatPrice,
+      extraSeats,
+      currentPlanPrice,
+    })
+    const scheduled = await scheduleChangeAtRenewal({
+      stripe,
+      subscription,
+      nextItems,
+      idempotencyKey: planIdempotencyKey(tenantId, `${requestId}-down`),
+    })
     await admin
       .from('tenant_billing')
       .update({ pending_plan_key: plan, pending_extra_seats: extraSeats })
       .eq('tenant_id', tenantId)
-    await stripe.subscriptions.update(
-      subscription.id,
-      { items, proration_behavior: 'none' },
-      { idempotencyKey: planIdempotencyKey(tenantId, `${requestId}-down`) }
-    )
     return NextResponse.json({
       status: 'scheduled',
       plan,
       extraSeats,
-      effectiveAt: state.current_period_end,
+      effectiveAt: scheduled.effectiveAt || state.current_period_end,
     })
   }
 
@@ -127,7 +141,7 @@ export async function POST(request: Request) {
     { idempotencyKey: planIdempotencyKey(tenantId, requestId) }
   )
 
-  if (updated.pending_update || updated.status === 'incomplete') {
+  if (seatUpdateNeedsAction(updated)) {
     const latest =
       typeof updated.latest_invoice === 'string'
         ? await stripe.invoices.retrieve(updated.latest_invoice)

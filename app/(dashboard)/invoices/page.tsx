@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Copy, Pencil, Plus, Trash2, Undo2 } from 'lucide-react'
 import { useAuth } from '@/contexts/AuthContext'
+import { useBilling } from '@/contexts/BillingContext'
 import { useTenant } from '@/contexts/TenantContext'
 import { useProjects } from '@/contexts/ProjectContext'
 import { useWorkspace } from '@/contexts/WorkspaceContext'
@@ -62,7 +63,8 @@ export default function InvoicesPage() {
   const { invoices, loading, error, createInvoice, updateInvoice, deleteInvoice, loadInvoices } = useInvoices(activeProject?.id, changeOrderForHook)
   const { changeOrders } = useChangeOrders(activeProject?.id)
   const canRead = userCan(user, 'invoices', 'read')
-  const canWrite = userCan(user, 'invoices', 'write')
+  const { isReadOnly } = useBilling()
+  const canWrite = userCan(user, 'invoices', 'write') && !isReadOnly
   const booksLockDate = readCompanySettings(tenant?.settings).books_lock_date
 
   const closeForm = () => {

@@ -9,6 +9,7 @@ import {
   resolveTenantIdFromEvent,
   shouldIgnoreOlderEvent,
 } from '@/lib/billing/webhook'
+import { duplicateWebhookAck, unknownPriceFails, unknownTenantIgnored } from '@/lib/billing/guards'
 
 export const runtime = 'nodejs'
 
@@ -40,18 +41,18 @@ export async function POST(request: Request) {
     .eq('id', event.id)
     .maybeSingle()
 
-  if (existing?.status === 'processed' || existing?.status === 'ignored') {
+  if (duplicateWebhookAck(existing?.status)) {
     return NextResponse.json({ received: true })
   }
 
   if (!existing) {
-    await admin.from('billing_events').insert({
+    await admin.from('billing_events').upsert({
       id: event.id,
       type: event.type,
       stripe_created: new Date(event.created * 1000).toISOString(),
       status: 'received',
       payload: { id: event.id, type: event.type, created: event.created },
-    })
+    }, { onConflict: 'id', ignoreDuplicates: true })
   }
 
   try {
@@ -100,7 +101,7 @@ async function processEvent(
     }
   }
 
-  if (!tenantId) {
+  if (!tenantId || unknownTenantIgnored(tenantId)) {
     return { status: 'ignored', tenantId: null }
   }
 
@@ -126,7 +127,7 @@ async function processEvent(
         eventCreated: event.created,
       })
       if (applied.error) return { status: 'failed', tenantId, error: applied.error }
-      if (applied.sync.unknownPrice && !applied.sync.planKey) {
+      if (unknownPriceFails(applied.sync)) {
         return { status: 'failed', tenantId, error: 'Unknown Stripe price id on subscription' }
       }
       return { status: 'processed', tenantId }
@@ -146,7 +147,7 @@ async function processEvent(
         eventCreated: event.created,
       })
       if (applied.error) return { status: 'failed', tenantId, error: applied.error }
-      if (applied.sync.unknownPrice && !applied.sync.planKey) {
+      if (unknownPriceFails(applied.sync)) {
         return { status: 'failed', tenantId, error: 'Unknown Stripe price id on subscription' }
       }
       return { status: 'processed', tenantId }
@@ -172,7 +173,7 @@ async function processEvent(
     case 'invoice.payment_failed': {
       await admin
         .from('tenant_billing')
-        .update({ past_due_since: billing?.status === 'past_due' ? undefined : new Date().toISOString() })
+        .update({ past_due_since: new Date().toISOString() })
         .eq('tenant_id', tenantId)
         .is('past_due_since', null)
       return { status: 'processed', tenantId }

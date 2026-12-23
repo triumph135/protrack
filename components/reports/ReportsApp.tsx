@@ -40,6 +40,7 @@ interface ContextPayload {
   changeOrders?: Array<{ id: string; name: string }>
   users?: Array<{ id: string; name: string; email: string }>
   years?: number[]
+  billing?: { access?: string | null }
 }
 
 interface SavedReport {
@@ -140,6 +141,7 @@ export default function ReportsApp({
   const [previewTimes, setPreviewTimes] = useState<string[]>([])
   const [activeSchedule, setActiveSchedule] = useState<string | null>(null)
   const [savingSchedule, setSavingSchedule] = useState(false)
+  const readOnly = context?.billing?.access === 'read_only'
 
   const load = useCallback(async () => {
     const response = await fetch('/api/reports/context')
@@ -401,8 +403,8 @@ export default function ReportsApp({
               <p className="text-sm font-medium">{customSummary(draft)}</p>
               <div className="flex flex-wrap items-center gap-2">
                 <Button type="button" variant="outline" disabled={busy || !runBody} onClick={() => void run(runBody, undefined, true)}>{busy ? 'Updating…' : 'Refresh'}</Button>
-                <DownloadMenu disabled={!runBody} onDownload={(format) => void download(format)} />
-                {context?.scope?.canSchedule && draft.source ? <Button type="button" variant="outline" onClick={openCreate}>Schedule</Button> : null}
+                <DownloadMenu disabled={!runBody || readOnly} onDownload={(format) => void download(format)} />
+                {context?.scope?.canSchedule && draft.source ? <Button type="button" variant="outline" disabled={readOnly} onClick={openCreate}>Schedule</Button> : null}
               </div>
             </div>
             {busy ? <p className="text-sm text-muted-foreground">Updating the preview…</p> : null}
@@ -458,8 +460,8 @@ export default function ReportsApp({
             </Field>
             <div className="flex items-end gap-2">
               <Button type="button" variant="outline" disabled={busy} onClick={() => void run(runBody, undefined, true)}>{busy ? 'Updating…' : 'Refresh'}</Button>
-              <DownloadMenu onDownload={(format) => void download(format)} />
-              {context?.scope?.canSchedule ? <Button type="button" variant="outline" onClick={openCreate}>Schedule</Button> : null}
+              <DownloadMenu disabled={readOnly} onDownload={(format) => void download(format)} />
+              {context?.scope?.canSchedule ? <Button type="button" variant="outline" disabled={readOnly} onClick={openCreate}>Schedule</Button> : null}
             </div>
           </div>
           {busy && !report ? <EmptyState title="Running the report" body="Results use the same numbers as the download." /> : null}

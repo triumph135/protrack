@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import { toast } from 'sonner'
 import { ChevronDown, ChevronRight, Copy, FolderInput, Pencil, Plus, Trash2, Undo2 } from 'lucide-react'
 import { useAuth } from '@/contexts/AuthContext'
+import { useBilling } from '@/contexts/BillingContext'
 import { useTenant } from '@/contexts/TenantContext'
 import { useProjects } from '@/contexts/ProjectContext'
 import { useCategories } from '@/contexts/CategoryContext'
@@ -106,6 +107,7 @@ export default function CostsPage() {
   const { entries, createCost, updateCost, deleteCost, refreshCosts } = useCosts(activeProject?.id, null)
   const { employees } = useEmployees(activeProject?.id)
   const { changeOrders } = useChangeOrders(activeProject?.id)
+  const { isReadOnly } = useBilling()
   const [draft, setDraft] = useState<Draft>(emptyDraft)
   const [editing, setEditing] = useState<ProjectCost | null>(null)
   const [formCategoryId, setFormCategoryId] = useState<string | null>(null)
@@ -240,7 +242,7 @@ export default function CostsPage() {
   const formCategory = categories.find((item) => item.id === formCategoryId) || null
   const formParent = formCategory?.parent_id ? byId.get(formCategory.parent_id) : null
   const formGrant = formCategory ? grantFor(formCategory) : null
-  const formCanWrite = formGrant ? canAccessCategory(user, formGrant, 'write') : false
+  const formCanWrite = Boolean(formGrant && canAccessCategory(user, formGrant, 'write') && !isReadOnly)
   const settings = readCompanySettings(tenant?.settings)
   const fields = formCategory?.kind === 'labor' ? enabledLaborFields(laborFields) : []
 
@@ -649,7 +651,7 @@ export default function CostsPage() {
   const addTarget = focusCategory && readable.some((category) => category.id === focusCategory.id)
     ? focusCategory
     : readable.find((category) => canAccessCategory(user, grantFor(category), 'write')) || null
-  const addTargetWritable = addTarget ? canAccessCategory(user, grantFor(addTarget), 'write') : false
+  const addTargetWritable = addTarget ? canAccessCategory(user, grantFor(addTarget), 'write') && !isReadOnly : false
 
   const parentName = focusCategory?.parent_id ? byId.get(focusCategory.parent_id)?.name : null
   return (
@@ -716,7 +718,7 @@ export default function CostsPage() {
               laborSplit={settings.labor_split_enabled}
               booksLockDate={settings.books_lock_date}
               entries={entries}
-              canWriteCategory={(category) => canAccessCategory(user, grantFor(category), 'write')}
+              canWriteCategory={(category) => canAccessCategory(user, grantFor(category), 'write') && !isReadOnly}
               onToggle={(id) => persistCollapsed(collapsedIds.includes(id) ? collapsedIds.filter((item) => item !== id) : [...collapsedIds, id])}
               onBudgetDraft={(id, value) => setBudgetDraft((prev) => ({ ...prev, [id]: value }))}
               onSaveBudget={saveBudget}

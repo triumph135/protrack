@@ -32,6 +32,16 @@ import {
   loadPendingSeatAction,
   savePendingSeatAction,
 } from '../lib/billing/pending-action.ts'
+import {
+  duplicateWebhookAck,
+  seatUpdateNeedsAction,
+  seatsChanged,
+  unknownPriceFails,
+  unknownTenantIgnored,
+} from '../lib/billing/guards.ts'
+import { replacePlanAndSeats } from '../lib/billing/schedule.ts'
+import { joinSeatLimitMessage } from '../lib/billing/errors.ts'
+import Stripe from 'stripe'
 
 describe('billing plans', () => {
   it('matches the Option A price sheet', () => {
@@ -289,5 +299,61 @@ describe('pending seat action draft', () => {
     assert.equal(expired, null)
     clearPendingSeatAction()
     assert.equal(loadPendingSeatAction(), null)
+  })
+})
+
+describe('webhook signatures and state machine', () => {
+  it('accepts a locally signed payload and rejects a bad signature', () => {
+    const stripe = new Stripe('sk_test_dummy')
+    const payload = JSON.stringify({
+      id: 'evt_test_1',
+      object: 'event',
+      type: 'customer.subscription.updated',
+      data: { object: { id: 'sub_test' } },
+    })
+    const secret = 'whsec_test_dummy'
+    const header = stripe.webhooks.generateTestHeaderString({ payload, secret })
+    const event = stripe.webhooks.constructEvent(payload, header, secret)
+    assert.equal(event.id, 'evt_test_1')
+    assert.throws(() => stripe.webhooks.constructEvent(payload, header, 'whsec_wrong'))
+  })
+
+  it('acks duplicate processed events and ignores unknown tenants', () => {
+    assert.equal(duplicateWebhookAck('processed'), true)
+    assert.equal(duplicateWebhookAck('ignored'), true)
+    assert.equal(duplicateWebhookAck('failed'), false)
+    assert.equal(unknownTenantIgnored(null), true)
+    assert.equal(unknownTenantIgnored('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa5'), false)
+  })
+
+  it('fails unknown prices and ignores older events', () => {
+    assert.equal(unknownPriceFails({ unknownPrice: true, planKey: null }), true)
+    assert.equal(unknownPriceFails({ unknownPrice: true, planKey: 'team' }), false)
+    assert.equal(shouldIgnoreOlderEvent('2026-01-02T00:00:00.000Z', Math.floor(Date.parse('2026-01-01T00:00:00.000Z') / 1000)), true)
+  })
+})
+
+describe('seat purchase guards', () => {
+  it('detects SEATS_CHANGED and pending_if_incomplete outcomes', () => {
+    assert.equal(seatsChanged(1, 1), false)
+    assert.equal(seatsChanged(1, 2), true)
+    assert.equal(seatUpdateNeedsAction({ pending_update: { foo: 1 }, status: 'active' }), true)
+    assert.equal(seatUpdateNeedsAction({ status: 'incomplete' }), true)
+    assert.equal(seatUpdateNeedsAction({ status: 'active' }), false)
+  })
+
+  it('builds renewal items that drop unused extra seats', () => {
+    const next = replacePlanAndSeats(
+      [
+        { price: 'price_t', quantity: 1 },
+        { price: 'price_e', quantity: 2 },
+      ],
+      { planPrice: 'price_t', seatPrice: 'price_e', extraSeats: 0, currentPlanPrice: 'price_t' }
+    )
+    assert.deepEqual(next, [{ price: 'price_t', quantity: 1 }])
+  })
+
+  it('tells invitees to ask a Master when seats are full', () => {
+    assert.match(joinSeatLimitMessage('Paid Team Co'), /Ask a Master at Paid Team Co/)
   })
 })

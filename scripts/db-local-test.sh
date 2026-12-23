@@ -46,6 +46,8 @@ echo "Phase 3 seed"
 echo "Phase 3 checks"
 "${RUN[@]}" "${PSQL[@]}" -d "${DB_NAME}" -f supabase/tests/phase3_checks.sql >/tmp/protrack-phase3.txt
 grep -E 'NOTICE|FAIL' /tmp/protrack-phase3.txt || true
+echo "Phase 3 concurrent seat race"
+bash scripts/phase3-concurrent-seats.sh
 
 echo "Rollback Phase 3, Phase 2c, Phase 2b, and Phase 2, then reapply"
 for f in \

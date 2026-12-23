@@ -84,8 +84,13 @@ export function BillingPreview({ screen }: { screen: string }) {
     return (
       <Frame>
         <BillingBanner state={readOnlyState} isBillingManager />
-        <PageHeader title="Costs" description="JOB-A-001 · All change orders" />
+        <PageHeader
+          title="Costs"
+          description="JOB-A-001 · All change orders"
+          action={<Button type="button" disabled>Add cost</Button>}
+        />
         <p className="text-sm text-muted-foreground">Your company is read-only. Your data is safe. Choose a plan to keep editing.</p>
+        <p className="text-sm text-muted-foreground">Edits are paused while this company is read-only. Viewing, filtering, and running reports on screen still work.</p>
       </Frame>
     )
   }
@@ -142,10 +147,11 @@ export function BillingPreview({ screen }: { screen: string }) {
   if (screen === 'Seat ready after checkout') {
     return (
       <Frame>
-        <PageHeader title="Team" description="Paid seats 5 of 6 · 1 seat ready" />
-        <p className="rounded-lg border border-border bg-accent px-3 py-2 text-sm text-accent-foreground">
-          A paid seat is ready. Finish the invite you started before checkout.
-        </p>
+        <PageHeader title="Team" description="Paid seats: 5 of 6 used · 1 seat ready" />
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-accent px-3 py-2 text-sm text-accent-foreground">
+          <span>Your seat is ready.</span>
+          <Button type="button" size="sm">Send the invite now</Button>
+        </div>
         <TeamPreview used={5} limit={6} />
       </Frame>
     )
@@ -181,7 +187,7 @@ function TeamPreview({ used, limit, full = false }: { used: number; limit: numbe
     <div className="space-y-3">
       <PageHeader
         title="Team"
-        description={`Paid seats ${used} of ${limit}`}
+        description={`Paid seats: ${used} of ${limit} used`}
         action={<Button type="button">Invite</Button>}
       />
       {full ? <p className="text-sm font-medium text-warning">Seats full</p> : null}

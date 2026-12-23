@@ -9,6 +9,7 @@ import {
   MIN_PASSWORD_LENGTH,
   normalizeEmail,
 } from '@/lib/security'
+import { billingErrorResponse } from '@/lib/billing/http'
 
 async function findAuthUserByEmail(email: string): Promise<User | null> {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL
@@ -169,6 +170,13 @@ export async function POST(request: NextRequest) {
     )
 
     if (upsertError) {
+      const billing = billingErrorResponse(upsertError)
+      if (billing) {
+        if (createdNewAuthUser) {
+          await admin.auth.admin.deleteUser(userId)
+        }
+        return billing
+      }
       console.error('Error creating user record:', upsertError)
       if (createdNewAuthUser) {
         await admin.auth.admin.deleteUser(userId)

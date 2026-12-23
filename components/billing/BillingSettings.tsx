@@ -181,6 +181,25 @@ export default function BillingSettings({
     }
   }
 
+  const undoPendingSeats = async () => {
+    setBusy(true)
+    try {
+      const result = await postBilling('/api/billing/seats', {
+        extraSeats: state.extra_seats || 0,
+        expectedCurrentExtraSeats: state.extra_seats || 0,
+        requestId: newRequestId(),
+      })
+      if (!result.ok) {
+        toast.error(String(result.body.error || 'Could not undo the seat change'))
+        return
+      }
+      toast.success('Seat reduction undone')
+      await refresh()
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const openPortal = async () => {
     setBusy(true)
     try {
@@ -246,9 +265,20 @@ export default function BillingSettings({
           <p className="mt-1 text-sm text-muted-foreground">Extra seats purchased: {state.extra_seats}</p>
         ) : null}
         {state.pending_extra_seats != null ? (
-          <p className="mt-2 text-sm text-warning">
-            Pending reduction to {state.pending_extra_seats} extra seats on renewal.
-          </p>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <p className="text-sm text-warning">
+              Pending reduction to {state.pending_extra_seats} extra seats on renewal.
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => void undoPendingSeats()}
+            >
+              Undo
+            </Button>
+          </div>
         ) : null}
         {state.status === 'active' && configured && !state.comped ? (
           <div className="mt-3 flex flex-wrap gap-2">

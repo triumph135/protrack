@@ -6,13 +6,13 @@ const shots: Array<[string, string]> = [
   ['Billing active', 'Team'],
   ['Billing comped', 'Complimentary'],
   ['Trial banner', 'Free trial'],
-  ['Read-only', 'read-only'],
+  ['Read-only', 'Edits are paused'],
   ['Register trial', '14-day free trial'],
   ['Seats full modal', 'All paid seats are in use'],
   ['Seats full modal trial', 'Trial seats are full'],
   ['Seats full non-master', 'Ask a Master'],
   ['Remove unused seats', 'Remove unused seats'],
-  ['Seat ready after checkout', 'A paid seat is ready'],
+  ['Seat ready after checkout', 'Send the invite now'],
 ]
 
 test.beforeAll(async () => {

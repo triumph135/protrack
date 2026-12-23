@@ -128,6 +128,9 @@ export function booksClosedMessage(lockDate: string | null | undefined, kind: 'c
 /** Map a closed-period database error onto the message the form should show. */
 export function describeSaveError(error: unknown, lockDate: string | null | undefined, kind: 'cost' | 'invoice' = 'cost'): string {
   const message = errorText(error)
+  if (/BILLING_READ_ONLY/i.test(message) || /BILLING_SEAT_LIMIT/i.test(message)) {
+    return message.replace(/^(BILLING_READ_ONLY|BILLING_SEAT_LIMIT):\s*/i, '')
+  }
   if (/closed period/i.test(message)) {
     if (/choose a later date/i.test(message)) {
       const through = lockDate ? ` through ${lockDateLabel(lockDate)}` : ''

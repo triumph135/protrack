@@ -17,7 +17,7 @@ export async function applySubscriptionToTenant(params: {
   const admin = createAdminClient()
   const { data: existing } = await admin
     .from('tenant_billing')
-    .select('status, past_due_since, plan_key, last_stripe_event_created')
+    .select('status, past_due_since, plan_key, extra_seats, pending_extra_seats, pending_plan_key, last_stripe_event_created')
     .eq('tenant_id', params.tenantId)
     .maybeSingle()
 
@@ -28,6 +28,14 @@ export async function applySubscriptionToTenant(params: {
     status: sync.status,
     plan_key: sync.planKey ?? existing?.plan_key ?? null,
     extra_seats: sync.extraSeats,
+    pending_extra_seats:
+      existing?.pending_extra_seats != null && sync.extraSeats === existing.pending_extra_seats
+        ? null
+        : existing?.pending_extra_seats ?? undefined,
+    pending_plan_key:
+      existing?.pending_plan_key && sync.planKey === existing.pending_plan_key
+        ? null
+        : existing?.pending_plan_key ?? undefined,
     stripe_subscription_id: params.subscription.id,
     stripe_price_id: sync.stripePriceId,
     current_period_end: sync.currentPeriodEnd,

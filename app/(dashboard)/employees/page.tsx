@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { Pencil, Plus, Trash2 } from 'lucide-react'
 import { useAuth } from '@/contexts/AuthContext'
+import { useBilling } from '@/contexts/BillingContext'
 import { useTenant } from '@/contexts/TenantContext'
 import { useProjects } from '@/contexts/ProjectContext'
 import { useEmployees } from '@/hooks/useEmployees'
@@ -28,8 +29,9 @@ export default function EmployeesPage() {
   const [searchTerm, setSearchTerm] = useState('')
   const [projectFilter, setProjectFilter] = useState<'all' | 'global' | 'project'>('all')
 
+  const { isReadOnly } = useBilling()
   const canRead = userCan(user, 'employees', 'read')
-  const canWrite = userCan(user, 'employees', 'write')
+  const canWrite = userCan(user, 'employees', 'write') && !isReadOnly
 
   const filteredEmployees = employees.filter((employee) => {
     const matchesSearch = searchTerm === '' || employee.name.toLowerCase().includes(searchTerm.toLowerCase())

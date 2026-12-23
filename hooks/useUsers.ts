@@ -6,6 +6,7 @@ import { useAuth } from '@/contexts/AuthContext'
 import { useTenant } from '@/contexts/TenantContext'
 import type { User, UserPermissions } from '@/types/app.types'
 import { PUBLIC_USER_COLUMNS } from '@/lib/permissions'
+import { billingAwareMessage, parseBillingError } from '@/lib/billing/errors'
 
 interface UserInvitation {
   id: string
@@ -128,7 +129,10 @@ export function useUsers() {
         .select()
         .single()
 
-      if (inviteError) throw inviteError
+      if (inviteError) {
+        const parsed = parseBillingError(inviteError)
+        throw new Error(parsed ? billingAwareMessage(inviteError, inviteError.message) : inviteError.message)
+      }
 
       // The server decides whether this is a new account or an existing one
       // and builds the redirect itself. A failed email does not roll back the
@@ -178,7 +182,10 @@ export function useUsers() {
         .select(PUBLIC_USER_COLUMNS)
         .single()
 
-      if (error) throw error
+      if (error) {
+        const parsed = parseBillingError(error)
+        throw new Error(parsed ? billingAwareMessage(error, error.message) : error.message)
+      }
 
       setUsers(prev => prev.map(u => u.id === userId ? data : u))
       return data

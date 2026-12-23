@@ -454,7 +454,242 @@ select 'backfill_no_overwrite',
 from public.tenant_billing
 where tenant_id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
 
-update public.billing_settings set enforcement_mode = 'off';
+-- Enforcement off: expired trial writes like pre-Phase-3
+do $$
+declare
+  v_message text;
+begin
+  update public.billing_settings set enforcement_mode = 'off';
+  begin
+    insert into public.projects (
+      id, tenant_id, "jobNumber", "jobName", customer, "fieldShopBoth", "totalContractValue", status
+    ) values (
+      '22222222-2222-4222-8222-2222222222e0',
+      'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4',
+      'JOB-OFF-001', 'Off Mode', 'X', 'Field', 1, 'Active'
+    );
+    insert into phase3_results values ('enforcement_off_expired_can_write', 'PASS', null);
+  exception when others then
+    get stacked diagnostics v_message = message_text;
+    insert into phase3_results values ('enforcement_off_expired_can_write', 'FAIL', v_message);
+  end;
+end $$;
+
+-- create_workspace still works and starts a trial
+do $$
+declare
+  v_result jsonb;
+  v_tenant uuid;
+  v_status text;
+  v_ends timestamptz;
+  v_message text;
+begin
+  insert into auth.users (
+    instance_id, id, aud, role, email, encrypted_password,
+    email_confirmed_at, raw_app_meta_data, raw_user_meta_data,
+    created_at, updated_at, confirmation_token, email_change, email_change_token_new, recovery_token
+  ) values (
+    '00000000-0000-0000-0000-000000000000',
+    '11111111-1111-4111-8111-111111111181',
+    'authenticated', 'authenticated', 'new-workspace@example.test',
+    'x', now(), '{"provider":"email","providers":["email"]}', '{"name":"New Owner"}',
+    now(), now(), '', '', '', ''
+  ) on conflict (id) do nothing;
+  insert into public.users (id, tenant_id, name, email, role, permissions, is_active)
+  values (
+    '11111111-1111-4111-8111-111111111181',
+    null,
+    'New Owner',
+    'new-workspace@example.test',
+    'entry',
+    '{}'::jsonb,
+    true
+  )
+  on conflict (id) do update
+    set tenant_id = null,
+        name = excluded.name,
+        email = excluded.email,
+        role = 'entry',
+        is_active = true;
+  perform set_config(
+    'request.jwt.claims',
+    '{"sub":"11111111-1111-4111-8111-111111111181","role":"authenticated","email":"new-workspace@example.test"}',
+    true
+  );
+  execute 'set local role authenticated';
+  begin
+    v_result := public.create_workspace('Phase3 Workspace', 'phase3-workspace', 'new-workspace@example.test', null, 'professional');
+    v_tenant := coalesce((v_result->>'id')::uuid, (v_result->'tenant'->>'id')::uuid);
+    execute 'reset role';
+    select status, trial_ends_at into v_status, v_ends
+    from public.tenant_billing
+    where tenant_id = v_tenant;
+    insert into phase3_results values (
+      'create_workspace_starts_trial',
+      case when v_status = 'trialing' and v_ends > now() + interval '13 days' then 'PASS' else 'FAIL' end,
+      coalesce(v_status, 'missing') || ' ' || coalesce(v_tenant::text, 'no-tenant')
+    );
+  exception when others then
+    get stacked diagnostics v_message = message_text;
+    execute 'reset role';
+    insert into phase3_results values ('create_workspace_starts_trial', 'FAIL', left(v_message, 160));
+  end;
+end $$;
+
+-- Reactivation beyond the limit, accept after seats drop, cascade delete
+do $$
+declare
+  v_message text;
+  v_sqlstate text;
+  v_status text;
+  v_count int;
+begin
+  update public.billing_settings set enforcement_mode = 'on';
+  -- Earlier checks leave a demotion and a leftover pending invite. Restore a full paid team.
+  update public.users
+  set role = 'entry', is_active = true
+  where id = '11111111-1111-4111-8111-1111111111e5';
+  update public.user_invitations
+  set status = 'revoked', revoked_at = now()
+  where tenant_id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa5'
+    and status = 'pending';
+  update public.tenant_billing set extra_seats = 0 where tenant_id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa5';
+
+  insert into auth.users (
+    instance_id, id, aud, role, email, encrypted_password,
+    email_confirmed_at, raw_app_meta_data, raw_user_meta_data,
+    created_at, updated_at, confirmation_token, email_change, email_change_token_new, recovery_token
+  ) values (
+    '00000000-0000-0000-0000-000000000000',
+    '11111111-1111-4111-8111-111111111182',
+    'authenticated', 'authenticated', 'inactive-pm@example.test',
+    'x', now(), '{"provider":"email","providers":["email"]}', '{"name":"Inactive PM"}',
+    now(), now(), '', '', '', ''
+  ) on conflict (id) do nothing;
+  insert into public.users (id, tenant_id, name, email, role, permissions, is_active)
+  values (
+    '11111111-1111-4111-8111-111111111182',
+    'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa5',
+    'Inactive PM',
+    'inactive-pm@example.test',
+    'entry',
+    '{}'::jsonb,
+    false
+  )
+  on conflict (id) do update
+    set tenant_id = excluded.tenant_id,
+        role = 'entry',
+        is_active = false;
+
+  begin
+    update public.users set is_active = true where id = '11111111-1111-4111-8111-111111111182';
+    insert into phase3_results values ('reactivate_beyond_limit', 'FAIL', 'succeeded');
+  exception when others then
+    get stacked diagnostics v_message = message_text, v_sqlstate = returned_sqlstate;
+    insert into phase3_results values (
+      'reactivate_beyond_limit',
+      case when v_sqlstate = 'PT402' and v_message ilike '%BILLING_SEAT_LIMIT%' then 'PASS' else 'FAIL' end,
+      left(coalesce(v_sqlstate || ' ' || v_message, ''), 160)
+    );
+  end;
+
+  update public.tenant_billing set extra_seats = 1 where tenant_id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa5';
+  insert into public.user_invitations (
+    id, tenant_id, email, role, permissions, invited_by, invitation_token, invite_type, status, expires_at
+  ) values (
+    'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb4',
+    'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa5',
+    'late-accept@example.test',
+    'entry',
+    '{}'::jsonb,
+    '11111111-1111-4111-8111-1111111111e1',
+    'phase3-late-accept-token',
+    'email',
+    'pending',
+    now() + interval '7 days'
+  );
+  update public.tenant_billing set extra_seats = 0 where tenant_id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa5';
+
+  insert into auth.users (
+    instance_id, id, aud, role, email, encrypted_password,
+    email_confirmed_at, raw_app_meta_data, raw_user_meta_data,
+    created_at, updated_at, confirmation_token, email_change, email_change_token_new, recovery_token
+  ) values (
+    '00000000-0000-0000-0000-000000000000',
+    '11111111-1111-4111-8111-111111111183',
+    'authenticated', 'authenticated', 'late-accept@example.test',
+    'x', now(), '{"provider":"email","providers":["email"]}', '{"name":"Late Accept"}',
+    now(), now(), '', '', '', ''
+  ) on conflict (id) do nothing;
+  insert into public.users (id, tenant_id, name, email, role, permissions, is_active)
+  values (
+    '11111111-1111-4111-8111-111111111183',
+    null,
+    'Late Accept',
+    'late-accept@example.test',
+    'entry',
+    '{}'::jsonb,
+    true
+  )
+  on conflict (id) do update
+    set tenant_id = null,
+        email = excluded.email,
+        role = 'entry',
+        is_active = true;
+  perform set_config(
+    'request.jwt.claims',
+    '{"sub":"11111111-1111-4111-8111-111111111183","role":"authenticated","email":"late-accept@example.test"}',
+    true
+  );
+  execute 'set local role authenticated';
+  begin
+    perform public.accept_tenant_invitation('phase3-late-accept-token');
+    execute 'reset role';
+    insert into phase3_results values ('accept_after_seat_reduction', 'FAIL', 'succeeded');
+  exception when others then
+    get stacked diagnostics v_message = message_text, v_sqlstate = returned_sqlstate;
+    execute 'reset role';
+    select status into v_status from public.user_invitations where id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb4';
+    insert into phase3_results values (
+      'accept_after_seat_reduction',
+      case when v_sqlstate = 'PT402' and v_message ilike '%BILLING_SEAT_LIMIT%' and v_status = 'pending' then 'PASS' else 'FAIL' end,
+      left(coalesce(v_sqlstate || ' ' || v_message || ' ' || coalesce(v_status, ''), ''), 180)
+    );
+  end;
+
+  insert into public.tenants (id, subdomain, name, email, status, plan)
+  values (
+    'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa8',
+    'cascade-co',
+    'Cascade Co',
+    'cascade@example.test',
+    'active',
+    'professional'
+  );
+  update public.tenant_billing
+  set status = 'trialing',
+      trial_ends_at = now() - interval '1 day'
+  where tenant_id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa8';
+  -- Builtin category deletes are blocked by a Phase 2 rule. Disable that
+  -- trigger only long enough to prove billing does not block tenant cascade.
+  alter table public.cost_categories disable trigger cost_categories_enforce;
+  begin
+    delete from public.tenants where id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa8';
+    select count(*) into v_count from public.tenant_billing where tenant_id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa8';
+    insert into phase3_results values (
+      'cascade_delete_tenant',
+      case when v_count = 0 then 'PASS' else 'FAIL' end,
+      v_count::text
+    );
+  exception when others then
+    get stacked diagnostics v_message = message_text;
+    insert into phase3_results values ('cascade_delete_tenant', 'FAIL', left(v_message, 160));
+  end;
+  alter table public.cost_categories enable trigger cost_categories_enforce;
+
+  update public.tenant_billing set extra_seats = 1 where tenant_id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa5';
+  update public.billing_settings set enforcement_mode = 'off';
+end $$;
 
 do $$
 declare

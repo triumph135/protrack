@@ -22,6 +22,13 @@ Required environment variables:
 | `NEXT_PUBLIC_SITE_URL` | Server. Used in invitation links. No trailing slash. |
 | `RESEND_API_KEY` | Server only. Optional. Invites still work as copyable links when it is empty. |
 | `EMAIL_FROM` | Server. Sender for invite email, after the domain is verified. |
+| `STRIPE_SECRET_KEY` | Server only. Leave empty until Stripe is set up. |
+| `STRIPE_WEBHOOK_SECRET` | Server only. Signing secret for `/api/billing/webhook`. |
+| `STRIPE_PRICE_STARTER` | Server only. Starter monthly price id. |
+| `STRIPE_PRICE_TEAM` | Server only. Team monthly price id. |
+| `STRIPE_PRICE_SHOP` | Server only. Shop monthly price id. |
+| `STRIPE_PRICE_EXTRA_SEAT` | Server only. Extra paid seat monthly price id. |
+| `BILLING_PORTAL_CONFIGURATION_ID` | Server only. Optional Customer Portal configuration. |
 
 Set the same values in the Vercel project. Do not commit `.env.local`.
 
@@ -49,8 +56,12 @@ The app filters queries by `tenant_id`, but that is not enough on its own. Apply
 9. `supabase/migrations/20261119000100_employee_project_rates.sql` — per-project employee rates and `employee_rates_as_of`
 10. `supabase/migrations/20261120000000_reversal_positive_amounts.sql` — reversal and credit amounts accept a positive magnitude and store the opposite sign
 11. `supabase/migrations/20261120000100_employee_job_role.sql` — optional `employees.job_role`, and a duplicate check before `employee_project_rates_unique`
+12. `supabase/migrations/20261121000000_reporting_center.sql` — saved reports, schedules, and deliveries
+13. `supabase/migrations/20261223000000_stripe_billing.sql` — billing tables, 14-day trial trigger, seat and read-only locks. Enforcement starts `off`. Existing companies are backfilled as complimentary.
 
-Apply the Phase 2 files before the Phase 2 app, then the Phase 2b files in the order above. Each file keeps the previous app working. The baseline file only locks an internal table. Rollbacks live in `supabase/rollback/` and run in reverse order. Applying SQL to production is a separate, reviewed step. Nothing in this repo runs those files against a remote database.
+Apply the Phase 2 files before the Phase 2 app, then the Phase 2b files in the order above, then reporting, then billing. Each file keeps the previous app working. The baseline file only locks an internal table. Rollbacks live in `supabase/rollback/` and run in reverse order. Applying SQL to production is a separate, reviewed step. Nothing in this repo runs those files against a remote database.
+
+Stripe products, prices, webhook endpoints, and Vercel env values are created by the owner. The app builds and signs in when those variables are empty; Billing then shows “Billing isn't set up yet.”
 
 Local Postgres, with no connection to production:
 
@@ -59,7 +70,7 @@ bash scripts/db-local-reset.sh
 bash scripts/db-local-test.sh
 ```
 
-`scripts/db-local-reset.sh` loads `supabase/snapshots/prod-schema-2026-11-13.sql`, then the migrations above, then `supabase/seed/phase2_synthetic.sql`. The test script applies every migration twice, rolls the Phase 2 files back, and reapplies them.
+`scripts/db-local-reset.sh` loads `supabase/snapshots/prod-schema-2026-11-13.sql`, then the migrations above, then the synthetic seeds through `phase3_synthetic.sql`. The test script applies every migration twice, rolls the Phase 3 and Phase 2 files back, and reapplies them.
 
 The second script expects a private Storage bucket named `attachments`. Confirm the bucket is not public.
 

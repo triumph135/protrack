@@ -8,6 +8,7 @@ import { createClient } from '@/lib/supabase'
 import { Button } from '@/components/ui/button'
 import { Field, Input } from '@/components/ui/input'
 import { MIN_PASSWORD_LENGTH } from '@/lib/security'
+import { joinSeatLimitMessage, parseBillingError } from '@/lib/billing/errors'
 
 interface Lookup {
   company: string
@@ -50,7 +51,16 @@ function JoinForm() {
     setError('')
     try {
       const { error: rpcError } = await supabase.rpc('accept_tenant_invitation', { p_token: token })
-      if (rpcError) throw new Error(rpcError.message)
+      if (rpcError) {
+        const parsed = parseBillingError(rpcError)
+        if (parsed?.code === 'BILLING_SEAT_LIMIT') {
+          throw new Error(joinSeatLimitMessage(lookup?.company))
+        }
+        if (parsed?.code === 'BILLING_READ_ONLY') {
+          throw new Error(parsed.message)
+        }
+        throw new Error(rpcError.message)
+      }
       await supabase.rpc('apply_invite_project_assignments', { p_token: token })
       await refreshUser()
       toast.success('You joined the company')

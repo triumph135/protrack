@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase-admin'
-import { billingConfigured, extraSeatPriceId } from '@/lib/billing/config'
+import { billingConfigured, extraSeatPriceId, priceIdForPlan } from '@/lib/billing/config'
 import {
   billingUnavailableResponse,
   loadBillingState,
@@ -9,6 +9,13 @@ import {
 import { includedSeatsForPlan, MAX_EXTRA_SEATS } from '@/lib/billing/plans'
 import { getStripe } from '@/lib/billing/stripe'
 import { seatsIdempotencyKey } from '@/lib/billing/webhook'
+import { seatUpdateNeedsAction, seatsChanged } from '@/lib/billing/guards'
+import {
+  replacePlanAndSeats,
+  releaseSubscriptionSchedule,
+  scheduleChangeAtRenewal,
+  scheduleItemsFromSubscription,
+} from '@/lib/billing/schedule'
 import type Stripe from 'stripe'
 
 export const runtime = 'nodejs'
@@ -59,7 +66,7 @@ export async function POST(request: Request) {
       { status: 409 }
     )
   }
-  if (!Number.isInteger(expectedCurrentExtraSeats) || expectedCurrentExtraSeats !== (state.extra_seats || 0)) {
+  if (!Number.isInteger(expectedCurrentExtraSeats) || seatsChanged(expectedCurrentExtraSeats, state.extra_seats || 0)) {
     return NextResponse.json(
       { error: 'Seats changed in another window. Refresh and try again.', code: 'SEATS_CHANGED' },
       { status: 409 }
@@ -93,33 +100,44 @@ export async function POST(request: Request) {
     if (priceId === seatPrice) seatItem = item
   }
 
-  // Decreases take effect at next renewal — no mid-cycle credit.
-  if (extraSeats < (state.extra_seats || 0)) {
+  const currentExtra = state.extra_seats || 0
+  const pendingExtra = typeof row?.pending_extra_seats === 'number' ? row.pending_extra_seats : null
+
+  // Undo a pending reduction: keep the seats already paid for this period.
+  if (pendingExtra != null && extraSeats === currentExtra) {
+    await releaseSubscriptionSchedule({ stripe, subscription })
+    await admin
+      .from('tenant_billing')
+      .update({ pending_extra_seats: null, pending_plan_key: null })
+      .eq('tenant_id', tenantId)
+    return NextResponse.json({ status: 'applied', extraSeats: currentExtra, undone: true })
+  }
+
+  // Decreases take effect at next renewal — current period stays as paid.
+  if (extraSeats < currentExtra) {
+    const planPrice = state.plan_key ? priceIdForPlan(state.plan_key as 'starter' | 'team' | 'shop') : null
+    if (!planPrice) return billingUnavailableResponse()
+    const nextItems = replacePlanAndSeats(scheduleItemsFromSubscription(subscription), {
+      planPrice,
+      seatPrice,
+      extraSeats,
+      currentPlanPrice: planPrice,
+    })
+    const scheduled = await scheduleChangeAtRenewal({
+      stripe,
+      subscription,
+      nextItems,
+      idempotencyKey: seatsIdempotencyKey(tenantId, `${requestId}-decrease`),
+    })
     await admin
       .from('tenant_billing')
       .update({ pending_extra_seats: extraSeats })
       .eq('tenant_id', tenantId)
 
-    const items: Stripe.SubscriptionUpdateParams.Item[] = []
-    if (extraSeats > 0) {
-      if (seatItem) items.push({ id: seatItem.id, quantity: extraSeats })
-      else items.push({ price: seatPrice, quantity: extraSeats })
-    } else if (seatItem) {
-      items.push({ id: seatItem.id, deleted: true })
-    }
-
-    if (items.length) {
-      await stripe.subscriptions.update(
-        subscription.id,
-        { items, proration_behavior: 'none' },
-        { idempotencyKey: seatsIdempotencyKey(tenantId, `${requestId}-decrease`) }
-      )
-    }
-
     return NextResponse.json({
       status: 'scheduled',
       extraSeats,
-      effectiveAt: state.current_period_end,
+      effectiveAt: scheduled.effectiveAt || state.current_period_end,
     })
   }
 
@@ -141,7 +159,7 @@ export async function POST(request: Request) {
     { idempotencyKey: seatsIdempotencyKey(tenantId, requestId) }
   )
 
-  if (updated.pending_update || updated.status === 'incomplete' || updated.status === 'past_due') {
+  if (seatUpdateNeedsAction(updated)) {
     const latest =
       typeof updated.latest_invoice === 'string'
         ? await stripe.invoices.retrieve(updated.latest_invoice)
