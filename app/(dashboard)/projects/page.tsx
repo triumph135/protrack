@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ChevronDown, ChevronRight, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useAuth } from '@/contexts/AuthContext'
+import { useBilling } from '@/contexts/BillingContext'
 import { useTenant } from '@/contexts/TenantContext'
 import { useProjects } from '@/contexts/ProjectContext'
 import { useChangeOrders } from '@/hooks/useChangeOrders'
@@ -33,7 +34,8 @@ export default function ProjectsPage() {
   const [expandedProjects, setExpandedProjects] = useState<Set<string>>(new Set())
   const [orders, setOrders] = useState<ChangeOrder[]>([])
   const supabase = createClient()
-  const canWrite = userCan(user, 'projects', 'write')
+  const { isReadOnly } = useBilling()
+  const canWrite = userCan(user, 'projects', 'write') && !isReadOnly
 
   const filteredProjects = projects.filter((project) => {
     const haystack = `${project.jobNumber} ${project.jobName} ${project.customer}`.toLowerCase()

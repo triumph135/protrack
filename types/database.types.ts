@@ -1015,6 +1015,123 @@ export interface Database {
           sent_at?: string | null
         }
       }
+      billing_settings: {
+        Row: {
+          id: boolean
+          enforcement_mode: string
+          updated_at: string
+        }
+        Insert: {
+          id?: boolean
+          enforcement_mode?: string
+          updated_at?: string
+        }
+        Update: {
+          id?: boolean
+          enforcement_mode?: string
+          updated_at?: string
+        }
+      }
+      tenant_billing: {
+        Row: {
+          tenant_id: string
+          status: string
+          plan_key: string | null
+          extra_seats: number
+          trial_started_at: string | null
+          trial_ends_at: string | null
+          stripe_customer_id: string | null
+          stripe_subscription_id: string | null
+          stripe_price_id: string | null
+          current_period_end: string | null
+          cancel_at_period_end: boolean
+          past_due_since: string | null
+          ended_at: string | null
+          last_stripe_event_created: string | null
+          pending_extra_seats: number | null
+          pending_plan_key: string | null
+          comped_reason: string | null
+          created_at: string
+          updated_at: string
+        }
+        Insert: {
+          tenant_id: string
+          status: string
+          plan_key?: string | null
+          extra_seats?: number
+          trial_started_at?: string | null
+          trial_ends_at?: string | null
+          stripe_customer_id?: string | null
+          stripe_subscription_id?: string | null
+          stripe_price_id?: string | null
+          current_period_end?: string | null
+          cancel_at_period_end?: boolean
+          past_due_since?: string | null
+          ended_at?: string | null
+          last_stripe_event_created?: string | null
+          pending_extra_seats?: number | null
+          pending_plan_key?: string | null
+          comped_reason?: string | null
+          created_at?: string
+          updated_at?: string
+        }
+        Update: {
+          tenant_id?: string
+          status?: string
+          plan_key?: string | null
+          extra_seats?: number
+          trial_started_at?: string | null
+          trial_ends_at?: string | null
+          stripe_customer_id?: string | null
+          stripe_subscription_id?: string | null
+          stripe_price_id?: string | null
+          current_period_end?: string | null
+          cancel_at_period_end?: boolean
+          past_due_since?: string | null
+          ended_at?: string | null
+          last_stripe_event_created?: string | null
+          pending_extra_seats?: number | null
+          pending_plan_key?: string | null
+          comped_reason?: string | null
+          created_at?: string
+          updated_at?: string
+        }
+      }
+      billing_events: {
+        Row: {
+          id: string
+          type: string
+          stripe_created: string | null
+          tenant_id: string | null
+          status: string
+          error: string | null
+          payload: Json | null
+          received_at: string
+          processed_at: string | null
+        }
+        Insert: {
+          id: string
+          type: string
+          stripe_created?: string | null
+          tenant_id?: string | null
+          status?: string
+          error?: string | null
+          payload?: Json | null
+          received_at?: string
+          processed_at?: string | null
+        }
+        Update: {
+          id?: string
+          type?: string
+          stripe_created?: string | null
+          tenant_id?: string | null
+          status?: string
+          error?: string | null
+          payload?: Json | null
+          received_at?: string
+          processed_at?: string | null
+        }
+      }
     }
     Views: {
       [_ in never]: never
@@ -1127,6 +1244,38 @@ export interface Database {
           effective_date: string | null
           source: string
         }[]
+      }
+      billing_plan_included_seats: {
+        Args: { p_plan: string }
+        Returns: number
+      }
+      billing_trial_paid_seat_cap: {
+        Args: Record<string, never>
+        Returns: number
+      }
+      billing_paid_seats_used: {
+        Args: { p_tenant: string }
+        Returns: number
+      }
+      billing_paid_seats_reserved: {
+        Args: { p_tenant: string }
+        Returns: number
+      }
+      billing_seat_limit: {
+        Args: { p_tenant: string }
+        Returns: number
+      }
+      billing_access_state: {
+        Args: { p_tenant: string }
+        Returns: Json
+      }
+      billing_tenant_can_write: {
+        Args: { p_tenant: string }
+        Returns: boolean
+      }
+      billing_my_state: {
+        Args: Record<string, never>
+        Returns: Json
       }
     }
     Enums: {

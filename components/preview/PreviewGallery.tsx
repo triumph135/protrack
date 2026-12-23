@@ -11,6 +11,7 @@ import { MoveCostSheet } from '@/components/MoveCostSheet'
 import { QueuedFilesField } from '@/components/QueuedFilesField'
 import { ProjectRatesEditor } from '@/components/ProjectRatesEditor'
 import { ReportsPreview } from '@/components/reports/preview-data'
+import { BillingPreview } from '@/components/billing/preview-data'
 import { OverviewDashboard, type OverviewGroup } from '@/components/overview/OverviewDashboard'
 import { aggregatePortfolio } from '@/lib/portfolio-overview'
 import { fromCents } from '@/lib/reports/money'
@@ -18,7 +19,19 @@ import { formatCurrency, formatDate } from '@/lib/format'
 import { showsJobSelectors } from '@/lib/shell-scope'
 import type { ReportCategory } from '@/lib/reports/types'
 
-const screens = ['Login', 'Forgot password', 'Overview', 'All projects', 'Projects', 'Costs', 'Category', 'Invoices', 'Reports', 'Activity', 'Job cost', 'Vendor', 'Builder', 'Schedule', 'History', 'Unsubscribe', 'Employees', 'Team', 'Settings', 'Reverse', 'Credit', 'Move', 'Attachments', 'Rates'] as const
+const screens = [
+  'Login', 'Forgot password', 'Overview', 'All projects', 'Projects', 'Costs', 'Category', 'Invoices',
+  'Reports', 'Activity', 'Job cost', 'Vendor', 'Builder', 'Schedule', 'History', 'Unsubscribe',
+  'Employees', 'Team', 'Settings',
+  'Billing trial', 'Billing active', 'Billing comped', 'Trial banner', 'Read-only', 'Register trial',
+  'Seats full modal', 'Seats full modal trial', 'Seats full non-master', 'Remove unused seats', 'Seat ready after checkout',
+  'Reverse', 'Credit', 'Move', 'Attachments', 'Rates',
+] as const
+
+const BILLING_SCREENS = new Set([
+  'Billing trial', 'Billing active', 'Billing comped', 'Trial banner', 'Read-only', 'Register trial',
+  'Seats full modal', 'Seats full modal trial', 'Seats full non-master', 'Remove unused seats', 'Seat ready after checkout',
+])
 
 export default function PreviewGallery({
   initialScreen = 'Overview',
@@ -46,7 +59,11 @@ export default function PreviewGallery({
         </Button>
       </div>}
       <div className={bare ? 'bg-background' : mobile ? 'mx-auto w-[390px] overflow-hidden rounded-lg border border-border bg-background shadow-none' : 'overflow-hidden rounded-lg border border-border bg-background'}>
-        {screen === 'Login' ? <LoginScreen /> : screen === 'Forgot password' ? <ForgotScreen /> : screen === 'Unsubscribe' ? <div className="bg-background p-4"><ReportsPreview screen="Unsubscribe" /></div> : <AppFrame mobile={mobile} screen={screen} />}
+        {screen === 'Login' ? <LoginScreen />
+          : screen === 'Forgot password' ? <ForgotScreen />
+            : screen === 'Unsubscribe' ? <div className="bg-background p-4"><ReportsPreview screen="Unsubscribe" /></div>
+              : screen === 'Register trial' ? <BillingPreview screen="Register trial" />
+                : <AppFrame mobile={mobile} screen={screen} />}
       </div>
     </div>
   )
@@ -89,8 +106,8 @@ function NavTree({ screen }: { screen: string }) {
       {row('Invoices', screen === 'Invoices')}
       {row('Reports', screen === 'Reports' || screen === 'Activity' || screen === 'Job cost' || screen === 'Vendor' || screen === 'Builder')}
       {row('Employees', screen === 'Employees')}
-      {row('Team', screen === 'Team')}
-      {row('Settings', screen === 'Settings')}
+      {row('Team', screen === 'Team' || screen.startsWith('Seats full') || screen === 'Seat ready after checkout')}
+      {row('Settings', screen === 'Settings' || BILLING_SCREENS.has(screen as never))}
     </nav>
   )
 }
@@ -98,6 +115,8 @@ function NavTree({ screen }: { screen: string }) {
 function previewPath(screen: string): string {
   if (['Reports', 'Activity', 'Job cost', 'Vendor', 'Builder', 'Schedule', 'History'].includes(screen)) return '/reports'
   if (screen === 'Employees') return '/employees'
+  if (screen.startsWith('Seats full') || screen === 'Seat ready after checkout') return '/team'
+  if (BILLING_SCREENS.has(screen as never) || screen === 'Billing trial' || screen === 'Billing active' || screen === 'Billing comped' || screen === 'Remove unused seats') return '/settings'
   if (screen === 'Team') return '/team'
   if (screen === 'Settings') return '/settings'
   return '/dashboard'
@@ -147,6 +166,7 @@ function AppFrame({ screen, mobile }: { screen: string; mobile: boolean }) {
           {screen === 'Employees' ? <Employees /> : null}
           {screen === 'Team' ? <Team /> : null}
           {screen === 'Settings' ? <Settings /> : null}
+          {BILLING_SCREENS.has(screen as never) ? <BillingPreview screen={screen} /> : null}
         </div>
       </div>
     </div>

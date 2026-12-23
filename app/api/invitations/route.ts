@@ -4,6 +4,7 @@ import { createServerSupabaseClient } from '@/lib/supabase-server'
 import { deliverInviteEmail } from '@/lib/email/send-invite'
 import { isMissingRelation, isValidEmail, normalizeEmail } from '@/lib/security'
 import { permissionsForRole, type UserPermissions } from '@/lib/permissions'
+import { billingErrorResponse } from '@/lib/billing/http'
 
 export async function POST(request: NextRequest) {
   const auth = await requireUserManager()
@@ -43,7 +44,11 @@ export async function POST(request: NextRequest) {
 
     if (error) return relationOrError(error)
     const registered = await supabase.rpc('register_invitation_send', { p_invitation_id: data.id })
-    if (registered.error) return NextResponse.json({ error: registered.error.message }, { status: 429 })
+    if (registered.error) {
+      const billing = billingErrorResponse(registered.error)
+      if (billing) return billing
+      return NextResponse.json({ error: registered.error.message }, { status: 429 })
+    }
     const delivered = await deliverInviteEmail({
       request,
       email: '',
@@ -81,7 +86,11 @@ export async function POST(request: NextRequest) {
       .single()
     if (error) return relationOrError(error)
     const registered = await supabase.rpc('register_invitation_send', { p_invitation_id: data.id })
-    if (registered.error) return NextResponse.json({ error: registered.error.message, invitation: data }, { status: 429 })
+    if (registered.error) {
+      const billing = billingErrorResponse(registered.error)
+      if (billing) return billing
+      return NextResponse.json({ error: registered.error.message, invitation: data }, { status: 429 })
+    }
     const delivered = await deliverInviteEmail({
       request,
       email,
@@ -102,7 +111,9 @@ export async function POST(request: NextRequest) {
   })
 }
 
-function relationOrError(error: { code?: string; message: string }) {
+function relationOrError(error: { code?: string; message: string; details?: string; hint?: string }) {
+  const billing = billingErrorResponse(error)
+  if (billing) return billing
   if (isMissingRelation(error) || error.message.toLowerCase().includes('invite_type') || error.code === '42703') {
     return NextResponse.json({ error: 'Database update pending' }, { status: 503 })
   }

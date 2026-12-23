@@ -55,6 +55,24 @@ export async function processReportRun(admin: Admin, runId: string, deadline = D
     return { status: 'skipped', message: OWNER_PAUSED }
   }
 
+  try {
+    const { data: billing } = await admin.rpc('billing_access_state', { p_tenant: schedule.tenant_id })
+    if ((billing as { access?: string } | null)?.access === 'read_only') {
+      await admin
+        .from('report_runs')
+        .update({
+          status: 'skipped',
+          error: 'Billing read-only',
+          finished_at: new Date().toISOString(),
+          lease_until: null,
+        })
+        .eq('id', run.id)
+      return { status: 'skipped', message: 'Billing read-only' }
+    }
+  } catch {
+    // Schema pending — deliver as before.
+  }
+
   const { data: recipients, error: recipientError } = await admin
     .from('report_schedule_recipients')
     .select('id, user_id, unsubscribe_token, unsubscribed_at')

@@ -1,6 +1,7 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { useSearchParams } from 'next/navigation'
 import { toast } from 'sonner'
 import { DndContext, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core'
 import { SortableContext, arrayMove, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable'
@@ -18,14 +19,24 @@ import { Button } from '@/components/ui/button'
 import { Field, Input } from '@/components/ui/input'
 import { EmptyState, PageHeader } from '@/components/ui/feedback'
 import { confirmAction } from '@/components/ui/confirm-dialog'
+import BillingSettings from '@/components/billing/BillingSettings'
+import { useBilling } from '@/contexts/BillingContext'
+import { billingAwareMessage } from '@/lib/billing/errors'
 
-type Tab = 'company' | 'categories' | 'labor' | 'access'
+type Tab = 'company' | 'categories' | 'labor' | 'access' | 'billing'
 
 export default function SettingsPage() {
   const { user } = useAuth()
   const { tenant, refreshTenant } = useTenant()
   const { categories, laborFields, schemaPending, reload } = useCategories()
-  const [tab, setTab] = useState<Tab>('company')
+  const searchParams = useSearchParams()
+  const requested = searchParams.get('tab')
+  const [tab, setTab] = useState<Tab>(requested === 'billing' ? 'billing' : 'company')
+  useEffect(() => {
+    if (requested === 'billing' || requested === 'company' || requested === 'categories' || requested === 'labor' || requested === 'access') {
+      setTab(requested)
+    }
+  }, [requested])
   if (user?.role !== 'master') {
     return <EmptyState title="Masters only" body="Company settings are limited to masters." />
   }
@@ -39,22 +50,25 @@ export default function SettingsPage() {
           ['categories', 'Cost categories'],
           ['labor', 'Labor'],
           ['access', 'Project access'],
+          ['billing', 'Billing'],
         ] as Array<[Tab, string]>).map(([id, label]) => (
           <Button key={id} type="button" variant={tab === id ? 'primary' : 'outline'} onClick={() => setTab(id)}>{label}</Button>
         ))}
       </div>
-      {schemaPending && tab !== 'company' ? (
+      {schemaPending && tab !== 'company' && tab !== 'billing' ? (
         <EmptyState title="Database update pending" body="These settings turn on after the Phase 2 database update. Nothing here creates tables on its own." />
       ) : null}
       {tab === 'company' && tenant ? <CompanyForm tenant={tenant} refresh={refreshTenant} /> : null}
       {tab === 'categories' && !schemaPending ? <Categories categories={categories} reload={reload} tenantId={tenant?.id || ''} /> : null}
       {tab === 'labor' && !schemaPending && tenant ? <Labor fields={laborFields} tenantId={tenant.id} settings={readCompanySettings(tenant.settings)} reload={async () => { await reload(); await refreshTenant() }} /> : null}
       {tab === 'access' && !schemaPending && tenant ? <Access tenantId={tenant.id} settings={readCompanySettings(tenant.settings)} refresh={refreshTenant} /> : null}
+      {tab === 'billing' ? <BillingSettings /> : null}
     </div>
   )
 }
 
 function CompanyForm({ tenant, refresh }: { tenant: { id: string; name: string; email: string; phone: string | null; settings?: Record<string, unknown> | null }; refresh: () => Promise<void> }) {
+  const { isReadOnly } = useBilling()
   const current = readCompanySettings(tenant.settings)
   const [name, setName] = useState(tenant.name)
   const [email, setEmail] = useState(tenant.email)
@@ -77,7 +91,7 @@ function CompanyForm({ tenant, refresh }: { tenant: { id: string; name: string; 
         phone,
         settings: { ...(tenant.settings || {}), gp_goal_percent: parsedGoal, books_lock_date: lockDate || null, timezone },
       }).eq('id', tenant.id)
-      if (error) toast.error(error.message)
+      if (error) toast.error(billingAwareMessage(error, 'Could not save the company'))
       else {
         toast.success('Company saved')
         await refresh()
@@ -97,12 +111,13 @@ function CompanyForm({ tenant, refresh }: { tenant: { id: string; name: string; 
           {timeZoneChoices().map((zone) => <option key={zone} value={zone}>{zone.replaceAll('_', ' ')}</option>)}
         </select>
       </Field>
-      <Button type="submit">Save company</Button>
+      <Button type="submit" disabled={isReadOnly}>Save company</Button>
     </form>
   )
 }
 
 function Categories({ categories, reload, tenantId }: { categories: CostCategoryRecord[]; reload: () => Promise<void>; tenantId: string }) {
+  const { isReadOnly } = useBilling()
   const supabase = createClient()
   const [name, setName] = useState('')
   const [kind, setKind] = useState<'standard' | 'named' | 'labor'>('standard')
@@ -138,7 +153,7 @@ function Categories({ categories, reload, tenantId }: { categories: CostCategory
       is_builtin: false,
       sort_order: (sibling.length + 1) * 10,
     })
-    if (error) toast.error(error.message)
+    if (error) toast.error(billingAwareMessage(error, error.message))
     else {
       setName('')
       toast.success('Category added. Grant access to project managers from Team.')
@@ -174,7 +189,7 @@ function Categories({ categories, reload, tenantId }: { categories: CostCategory
           </select>
         </Field>
         <Field label="GL code"><Input value={gl} onChange={(event) => setGl(event.target.value)} /></Field>
-        <Button type="button" onClick={add}>Add category</Button>
+        <Button type="button" onClick={add} disabled={isReadOnly}>Add category</Button>
       </div>
     </div>
   )
@@ -188,12 +203,12 @@ function CategoryRow({ category, nested, reload }: { category: CostCategoryRecor
   const saveName = async () => {
     if (name.trim().toLowerCase() === category.name.toLowerCase()) return
     const { error } = await supabase.from('cost_categories').update({ name: name.trim() }).eq('id', category.id)
-    if (error) toast.error(error.message)
+    if (error) toast.error(billingAwareMessage(error, error.message))
     else await reload()
   }
   const hide = async (hidden: boolean) => {
     const { error } = await supabase.from('cost_categories').update({ is_hidden: hidden }).eq('id', category.id)
-    if (error) toast.error(error.message)
+    if (error) toast.error(billingAwareMessage(error, error.message))
     else await reload()
   }
   const remove = async () => {
@@ -236,13 +251,13 @@ function ChildRow({ category, reload }: { category: CostCategoryRecord; reload: 
       <Input className="max-w-xs" value={name} aria-label={`Rename ${category.name}`} onChange={(event) => setName(event.target.value)} onBlur={async () => {
         if (name.trim() === category.name) return
         const { error } = await supabase.from('cost_categories').update({ name: name.trim() }).eq('id', category.id)
-        if (error) toast.error(error.message)
+        if (error) toast.error(billingAwareMessage(error, error.message))
         else await reload()
       }} />
       <span className="text-xs text-muted-foreground">{category.is_hidden ? 'hidden' : 'child'}</span>
       <Button type="button" variant="outline" size="sm" onClick={async () => {
         const { error } = await supabase.from('cost_categories').update({ is_hidden: !category.is_hidden }).eq('id', category.id)
-        if (error) toast.error(error.message)
+        if (error) toast.error(billingAwareMessage(error, error.message))
         else await reload()
       }}>{category.is_hidden ? 'Unhide' : 'Hide'}</Button>
     </div>
@@ -260,6 +275,7 @@ function Labor({
   settings: { labor_split_enabled: boolean }
   reload: () => Promise<void>
 }) {
+  const { isReadOnly } = useBilling()
   const supabase = createClient()
   const [label, setLabel] = useState('')
   const [type, setType] = useState<'text' | 'number' | 'select' | 'boolean'>('text')
@@ -273,7 +289,7 @@ function Labor({
       return
     }
     const { error } = await supabase.from('labor_field_definitions').update({ is_enabled: !existing.is_enabled }).eq('id', existing.id)
-    if (error) toast.error(error.message)
+    if (error) toast.error(billingAwareMessage(error, error.message))
     else await reload()
   }
 
@@ -284,19 +300,19 @@ function Labor({
         <p className="mt-1 text-sm text-muted-foreground">Off by default. Turning it on adds Direct Labor and Indirect Labor under Labor. Existing entries stay on Labor.</p>
         <Button className="mt-3" type="button" variant="outline" onClick={async () => {
           const { error } = await supabase.rpc('set_labor_split', { p_enabled: !settings.labor_split_enabled })
-          if (error) toast.error(error.message)
+          if (error) toast.error(billingAwareMessage(error, error.message))
           else {
             toast.success(settings.labor_split_enabled ? 'Labor split turned off' : 'Labor split turned on')
             await reload()
           }
-        }}>{settings.labor_split_enabled ? 'Turn off' : 'Turn on'}</Button>
+        }} disabled={isReadOnly}>{settings.labor_split_enabled ? 'Turn off' : 'Turn on'}</Button>
       </div>
       <p className="text-sm text-muted-foreground">{enabled} of 5 labor fields enabled.</p>
       <div className="grid gap-2 sm:grid-cols-2">
         {LABOR_PRESETS.map((preset) => {
           const existing = fields.find((field) => field.preset_key === preset.preset_key)
           return (
-            <button key={preset.preset_key} type="button" className="rounded-lg border border-border bg-card px-3 py-3 text-left" onClick={() => togglePreset(preset)}>
+            <button key={preset.preset_key} type="button" className="rounded-lg border border-border bg-card px-3 py-3 text-left" disabled={isReadOnly} onClick={() => togglePreset(preset)}>
               <div className="text-sm font-medium">{preset.label}</div>
               <div className="text-xs text-muted-foreground">{existing?.is_enabled ? 'On' : 'Off'}</div>
             </button>
@@ -313,7 +329,7 @@ function Labor({
           is_enabled: true,
           sort_order: (fields.length + 1) * 10,
         })
-        if (error) toast.error(error.message)
+        if (error) toast.error(billingAwareMessage(error, error.message))
         else {
           setLabel('')
           toast.success('Field added')
@@ -330,7 +346,7 @@ function Labor({
           </select>
         </Field>
         {type === 'select' ? <Field label="Choices" hint="Comma separated"><Input value={choices} onChange={(event) => setChoices(event.target.value)} /></Field> : null}
-        <Button type="submit">Add custom field</Button>
+        <Button type="submit" disabled={isReadOnly}>Add custom field</Button>
       </form>
     </div>
   )
@@ -350,7 +366,7 @@ function Access({
   const save = async (value: 'all' | 'assigned') => {
     const next = { ...(tenant?.settings || {}), project_visibility: value }
     const { error } = await supabase.from('tenants').update({ settings: next }).eq('id', tenantId)
-    if (error) toast.error(error.message)
+    if (error) toast.error(billingAwareMessage(error, error.message))
     else {
       toast.success('Project access updated')
       await refresh()

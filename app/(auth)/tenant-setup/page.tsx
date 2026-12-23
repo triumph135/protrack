@@ -149,6 +149,9 @@ function TenantSetupContent() {
       <p className="mt-2 text-center text-muted-foreground">
         Create your organization&apos;s project tracking environment
       </p>
+      <p className="mt-2 text-center text-sm text-muted-foreground">
+        Your 14-day free trial starts now. No credit card needed.
+      </p>
 
       <div className="mt-8 bg-card py-8 px-4 shadow sm:rounded-lg sm:px-10">
         {error && (

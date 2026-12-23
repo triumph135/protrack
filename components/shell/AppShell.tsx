@@ -32,6 +32,8 @@ import { ThemeToggle } from '@/components/theme/ThemeToggle'
 import { Button } from '@/components/ui/button'
 import { Sheet } from '@/components/ui/sheet'
 import { Notice } from '@/components/ui/feedback'
+import BillingBanner from '@/components/billing/BillingBanner'
+import { useBilling } from '@/contexts/BillingContext'
 import { cn } from '@/lib/cn'
 import { showsJobSelectors } from '@/lib/shell-scope'
 
@@ -42,6 +44,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const { tree, schemaPending, correctionsPending, loading } = useCategories()
   const { changeOrderId, setChangeOrderId } = useWorkspace()
   const { changeOrders } = useChangeOrders(activeProject?.id)
+  const billing = useBilling()
   const pathname = usePathname()
   const searchParams = useSearchParams()
   const router = useRouter()
@@ -308,6 +311,10 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
               <Notice>Database update pending. Custom categories, team links, and company settings turn on after the Phase 2 database update. Existing costs still work.</Notice>
             ) : correctionsPending ? (
               <Notice>Database update pending. Reversals, category moves, and project rates turn on after the Phase 2b database update. Existing costs and invoices still work.</Notice>
+            ) : null}
+            <BillingBanner />
+            {billing.isReadOnly ? (
+              <Notice>Edits are paused while this company is read-only. Viewing, filtering, and running reports on screen still work.</Notice>
             ) : null}
             {children}
           </div>
